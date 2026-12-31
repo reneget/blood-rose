@@ -3,3 +3,4 @@
 # Docs and metadata
 *.md linguist-documentation
 docs/** linguist-documentation
+Makefile linguist-vendored
