@@ -1,11 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="420" viewBox="0 0 1280 420" role="img" aria-label="Lotus — attack-defence flow analyzer">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="420" viewBox="0 0 1280 420" role="img" aria-label="Blood Rose — attack-defence flow analyzer">
   <defs>
     <radialGradient id="glow" cx="50%" cy="-10%" r="70%">
       <stop offset="0%" stop-color="#beb775" stop-opacity="0.16"/>
       <stop offset="100%" stop-color="#070806" stop-opacity="0"/>
     </radialGradient>
     <radialGradient id="glow2" cx="100%" cy="120%" r="60%">
-      <stop offset="0%" stop-color="#4a662f" stop-opacity="0.28"/>
+      <stop offset="0%" stop-color="#6b1f2a" stop-opacity="0.45"/>
       <stop offset="100%" stop-color="#070806" stop-opacity="0"/>
     </radialGradient>
     <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
@@ -13,8 +13,9 @@
     </pattern>
     <linearGradient id="rule" x1="0" x2="1">
       <stop offset="0%" stop-color="#beb775" stop-opacity="0"/>
-      <stop offset="50%" stop-color="#beb775" stop-opacity="0.7"/>
-      <stop offset="100%" stop-color="#8eac50" stop-opacity="0"/>
+      <stop offset="45%" stop-color="#beb775" stop-opacity="0.7"/>
+      <stop offset="70%" stop-color="#e06c6c" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#e06c6c" stop-opacity="0"/>
     </linearGradient>
   </defs>
 
@@ -23,52 +24,60 @@
   <rect width="1280" height="420" fill="url(#glow)"/>
   <rect width="1280" height="420" fill="url(#glow2)"/>
 
-  <g transform="translate(88 96)">
-    <g fill="none" stroke="#beb775" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M64 0c12 15 13 33 0 47C51 33 52 15 64 0Z"/>
-      <path d="M64 48c17-9 34-4 44 13-19 9-36 4-44-13Z"/>
-      <path d="M64 48C47 39 30 44 20 61c19 9 36 4 44-13Z"/>
-      <path d="M64 49v46"/>
+  <g transform="translate(88 92)">
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <g stroke="#beb775" stroke-width="4">
+        <path d="M64 66C36 58 15 72 13 98c26 6 44-6 51-32Z"/>
+        <path d="M64 66c28-8 49 6 51 32-26 6-44-6-51-32Z"/>
+        <path d="M64 68C50 46 52 24 64 10c12 14 14 36 0 58Z"/>
+      </g>
+      <g stroke="#e06c6c" stroke-width="3.5">
+        <path d="M64 58c-13-8-13-22 0-30 13 8 13 22 0 30Z"/>
+        <path d="M64 58c-9 4-17 2-21-5 7-6 15-5 21 5Z"/>
+        <path d="M64 58c9 4 17 2 21-5-7-6-15-5-21 5Z"/>
+      </g>
+      <path d="M64 68c-3 22 3 42 0 64" stroke="#4a662f" stroke-width="4"/>
+      <path d="M64 106c-16-9-29-5-36 10 15 6 28 1 36-10Z" fill="#4a662f" fill-opacity="0.85" stroke="none"/>
     </g>
-    <circle cx="64" cy="105" r="6.6" fill="#8eac50"/>
+    <circle cx="64" cy="44" r="4.6" fill="#e06c6c"/>
   </g>
 
-  <text x="232" y="142" font-family="'Space Grotesk', system-ui, sans-serif" font-size="86" font-weight="700" letter-spacing="18" fill="#e8eae0">LOTUS</text>
+  <text x="232" y="142" font-family="'Space Grotesk', system-ui, sans-serif" font-size="78" font-weight="700" letter-spacing="13" fill="#e8eae0">BLOOD ROSE</text>
   <text x="236" y="184" font-family="'JetBrains Mono', monospace" font-size="17" letter-spacing="7" fill="#9aa08f">ATTACK / DEFENCE FLOW ANALYZER</text>
 
   <line x1="88" y1="238" x2="1192" y2="238" stroke="url(#rule)" stroke-width="1"/>
 
   <g font-family="'Space Grotesk', system-ui, sans-serif" font-size="17" fill="#9aa08f">
     <text x="88" y="292">Search decoded traffic</text>
-    <text x="383" y="292">Follow sessions</text>
-    <text x="600" y="292">Diff payloads</text>
-    <text x="803" y="292">Export pwntools</text>
-    <text x="1040" y="292">Tag with Suricata</text>
+    <text x="346" y="292">Reassemble flows</text>
+    <text x="576" y="292">Extract flags</text>
+    <text x="752" y="292">Export pwntools</text>
+    <text x="959" y="292">Single binary</text>
   </g>
-  <g fill="#beb775">
-    <circle cx="352" cy="286" r="2.6"/>
-    <circle cx="569" cy="286" r="2.6"/>
-    <circle cx="772" cy="286" r="2.6"/>
-    <circle cx="1009" cy="286" r="2.6"/>
+  <g fill="#e06c6c">
+    <circle cx="316" cy="286" r="2.6"/>
+    <circle cx="546" cy="286" r="2.6"/>
+    <circle cx="722" cy="286" r="2.6"/>
+    <circle cx="929" cy="286" r="2.6"/>
   </g>
 
   <g transform="translate(88 330)">
-    <rect width="28" height="28" rx="4" fill="#beb775"/>
-    <rect x="38" width="28" height="28" rx="4" fill="#795c11"/>
-    <rect x="76" width="28" height="28" rx="4" fill="#8eac50"/>
+    <rect width="28" height="28" rx="4" fill="#e06c6c"/>
+    <rect x="38" width="28" height="28" rx="4" fill="#beb775"/>
+    <rect x="76" width="28" height="28" rx="4" fill="#795c11"/>
     <rect x="114" width="28" height="28" rx="4" fill="#bccccb"/>
     <rect x="152" width="28" height="28" rx="4" fill="#4a662f"/>
     <g font-family="'JetBrains Mono', monospace" font-size="12" letter-spacing="2.4" fill="#5f6557">
-      <text x="212" y="19">PETRICHOR</text>
-      <text x="330" y="19">BRONZE</text>
-      <text x="418" y="19">LIME</text>
-      <text x="488" y="19">SAGE</text>
-      <text x="558" y="19">FOREST</text>
+      <text x="212" y="19">BLOOD</text>
+      <text x="305" y="19">PETRICHOR</text>
+      <text x="423" y="19">BRONZE</text>
+      <text x="511" y="19">SAGE</text>
+      <text x="581" y="19">FOREST</text>
     </g>
   </g>
 
   <g font-family="'JetBrains Mono', monospace" font-size="12" letter-spacing="3" fill="#5f6557" text-anchor="end">
     <text x="1192" y="60">FLOW ANALYZER · v2.0</text>
-    <text x="1192" y="372">SELF-HOSTED · OPEN SOURCE</text>
+    <text x="1192" y="372">BLOOD 0.0.28 · OPEN SOURCE</text>
   </g>
 </svg>

@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  blood:
+    name: Blood check, lint, test and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Blood toolchain
+        uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check
+        run: |
+          blood check libs/rose-core
+          blood check apps/blood-rose
+
+      - name: Lint
+        run: |
+          blood lint libs/rose-core
+          blood lint apps/blood-rose
+
+      - name: Test
+        run: |
+          blood test libs/rose-core
+          blood test apps/blood-rose
+
+      - name: Build
+        run: blood build blood_rose.main -o build/blood-rose
+
+      - name: Smoke test CLI
+        run: |
+          ./build/blood-rose --version
+          ./build/blood-rose --help >/dev/null
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: blood-rose-linux-x86_64
+          path: build/blood-rose
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,118 @@
+name: Release
+
+# Pushing a tag such as v2.0.0 builds the single Blood binary, packages it
+# with the docs and checksums, and creates the GitHub Release.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to release, e.g. v2.0.0"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          tag="${{ inputs.tag || github.ref_name }}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Blood toolchain
+        uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify
+        run: make check lint test
+
+      - name: Build binary
+        env:
+          BLOOD_CPU: generic
+        run: make build
+
+      - name: Package release artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          rm -rf dist && mkdir -p "dist/stage/blood-rose-${version}"
+          cp build/blood-rose LICENSE NOTICE README.md README.ru.md "dist/stage/blood-rose-${version}/"
+          cp -r docs "dist/stage/blood-rose-${version}/"
+          tar -C dist/stage -czf "dist/blood-rose-${version}-linux-x86_64.tar.gz" "blood-rose-${version}"
+          (cd dist && sha256sum "blood-rose-${version}-linux-x86_64.tar.gz" > SHA256SUMS)
+          ls -lh dist/
+          (cd dist && sha256sum -c SHA256SUMS)
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: blood-rose-${{ steps.version.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          notes="$(cat <<EOF
+          ## Blood Rose ${TAG}
+
+          A single native binary of the Blood Rose Attack/Defence traffic analyzer,
+          built with Blood 0.0.28 for Linux x86-64.
+
+          ### Download
+
+          | File | Platform |
+          | --- | --- |
+          | \`blood-rose-${VERSION}-linux-x86_64.tar.gz\` | Linux x86-64 (binary + docs) |
+          | \`SHA256SUMS\` | checksums |
+
+          \`\`\`bash
+          curl -fsSLO https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/blood-rose-${VERSION}-linux-x86_64.tar.gz
+          tar xzf blood-rose-${VERSION}-linux-x86_64.tar.gz
+          cd blood-rose-${VERSION}
+          ./blood-rose --version
+          \`\`\`
+
+          Then ingest captures and serve the API/UI:
+
+          \`\`\`bash
+          ./blood-rose testdata/starcalc.pcap
+          ./blood-rose --port 8080 --bind 127.0.0.1
+          # open http://127.0.0.1:8080/ui
+          \`\`\`
+
+          See the [README](https://github.com/${GITHUB_REPOSITORY}#readme) for the API, configuration and project layout.
+          EOF
+          )"
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* -R "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist/* -R "$GITHUB_REPOSITORY" --title "Blood Rose ${TAG}" --notes "$notes"
+          fi

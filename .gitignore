@@ -5,6 +5,7 @@
 # Secrets never belong in the repository
 .env
 .env.*
+!.env.example
 id_rsa
 *.pem
 server.pem
@@ -21,3 +22,6 @@ __pycache__/
 *.swp
 .vscode/
 .idea/
+
+# Release output
+/dist/

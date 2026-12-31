@@ -1,5 +1,6 @@
 /// Blood Rose workspace — a Blood-language port of Lotus.
 Workspace {
+    toolchain: "0.0.28"
     members: ["apps/*", "libs/*"]
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
