@@ -1,0 +1,505 @@
+namespace rose_core
+
+/// JSON body accepted by `POST /query` (same field names as Lotus).
+@derive(std.Json)
+pub struct FlowQueryReq {
+    pub regex_insensitive: Option<str> = .None,
+    pub ip_src: Option<str> = .None,
+    pub ip_dst: Option<str> = .None,
+    pub port_src: Option<u64> = .None,
+    pub port_dst: Option<u64> = .None,
+    pub time_from: Option<str> = .None,
+    pub time_to: Option<str> = .None,
+    pub tags_include: Option<Vec<str>> = .None,
+    pub tags_exclude: Option<Vec<str>> = .None,
+    pub flags: Option<Vec<str>> = .None,
+    pub flagids: Option<Vec<str>> = .None,
+    pub tag_intersection_mode: Option<str> = .None,
+    pub limit: Option<u64> = .None,
+    pub service: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct OverviewOut {
+    pub flows: u64,
+    pub flagged_flows: u64,
+    pub flagids: u64,
+    pub tags: u64,
+    pub services: u64,
+    pub packets: u64,
+    pub bytes: u64,
+    pub first_flow: Option<str>,
+    pub last_flow: Option<str>,
+    pub top_tags: Vec<OverviewTag>,
+    pub destinations: Vec<OverviewDestination>,
+    pub traffic_per_hour: Vec<OverviewBucket>,
+}
+
+@derive(std.Json)
+pub struct OverviewTag {
+    pub tag: str,
+    pub count: u64,
+}
+
+@derive(std.Json)
+pub struct OverviewDestination {
+    pub ip: str,
+    pub port: u64,
+    pub count: u64,
+}
+
+@derive(std.Json)
+pub struct OverviewBucket {
+    pub hour: str,
+    pub count: u64,
+}
+
+@derive(std.Json)
+pub struct StatsOut {
+    pub tick: i64,
+    pub flow_count: u64,
+    pub tag_flag_in: u64,
+    pub tag_flag_out: u64,
+    pub tag_blocked: u64,
+    pub tag_suricata: u64,
+    pub tag_enemy: u64,
+    pub flag_in: u64,
+    pub flag_out: u64,
+}
+
+@derive(std.Json)
+pub struct FlagInventoryOut {
+    pub flags: Vec<str>,
+    pub flagids: Vec<str>,
+}
+
+pub fn parse_ipv4_bits(s: str) -> Option<u32> {
+    let parts = s.split(".")
+    if parts.len() != 4 { return .None }
+    let acc: u32 = 0
+    for part in parts {
+        let p = part.trim()
+        if p.len() == 0 || p.len() > 3 { return .None }
+        let n: u64 = try { std.text.parse_u64(p)? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+        if n > 255 { return .None }
+        acc = (acc << 8) | n.to_u32()
+    }
+    .Some(acc)
+}
+
+/// Split `s` on the first occurrence of `sep`, or `None` when absent.
+pub fn split_once_opt(s: str, sep: str) -> Option<(str, str)> {
+    let owner = std.bytes.of_str(s)
+    let v = owner.view_of()
+    let sep_owner = std.bytes.of_str(sep)
+    let sv = sep_owner.view_of()
+    if sv.len() == 0 || sv.len() > v.len() { return .None }
+    let i: u64 = 0
+    while i + sv.len() <= v.len() {
+        let same = true
+        let j: u64 = 0
+        while j < sv.len() {
+            if v[i + j] != sv[j] { same = false }
+            j += 1
+        }
+        if same {
+            return .Some((s[0..i].clone(), s[i + sv.len()..s.len()].clone()))
+        }
+        i += 1
+    }
+    .None
+}
+
+/// True when `ip` falls inside `spec` (a single address or an IPv4 CIDR).
+/// IPv6 networks fall back to case-insensitive string equality.
+pub fn ip_matches(ip: str, spec: str) -> bool {
+    if spec.len() == 0 { return true }
+    let spec_trim = spec.trim()
+    let slash = split_once_opt(spec_trim.clone(), "/")
+    let net_part: str = if slash is .Some(pair) { pair.0.trim() } else { spec_trim.clone() }
+    let prefix_opt: Option<u64> = if slash is .Some(pair) {
+        let p = try { std.text.parse_u64(pair.1.trim())? } catch { std.Malformed { .. } | std.Overflow { .. } => return false }
+        .Some(p)
+    } else {
+        .None
+    }
+    let a = parse_ipv4_bits(ip.trim())
+    let b = parse_ipv4_bits(net_part)
+    if a is .Some(ai) && b is .Some(bi) {
+        if prefix_opt is .Some(bits) {
+            if bits >= 32 { return ai == bi }
+            if bits == 0 { return true }
+            let shift = (32 - bits).to_u32()
+            return (ai >> shift) == (bi >> shift)
+        }
+        return ai == bi
+    }
+    std.text.eq_ignore_ascii_case(ip, net_part)
+}
+
+fn list_overlaps(tags: Vec<str>, wanted: Vec<str>) -> bool {
+    for w in wanted {
+        if tags.contains(w.clone()) { return true }
+    }
+    false
+}
+
+fn list_all(tags: Vec<str>, wanted: Vec<str>) -> bool {
+    for w in wanted {
+        if !tags.contains(w.clone()) { return false }
+    }
+    true
+}
+
+fn service_matches(rec: FlowRec, service_name: str, services: Vec<Service>) -> bool {
+    for s in services {
+        if s.name == service_name {
+            if rec.ip_dst == s.ip && (s.port == 0 || rec.port_dst == s.port) { return true }
+        }
+    }
+    false
+}
+
+fn regex_hits(rec: FlowRec, m: regex.Matcher) -> bool {
+    for it in rec.items {
+        let bd = std.bytes.of_str(it.data_b64)
+        let data = std.enc.base64_decode_vec(bd.view_of(), std.enc.Base64.Standard) ?? Vec.new<u8>()
+        if m.find_bytes_at(data.view_of(), 0) is .Some(_) { return true }
+    }
+    false
+}
+
+/// Filter and return flows, newest first, in the Lotus query shape.
+pub fn flow_query(
+    store: Store,
+    req: FlowQueryReq,
+    services: Vec<Service>,
+) -> Vec<FlowOut> fails { CoreError } {
+    let from_us: Option<i64> = if req.time_from is .Some(_) {
+        let raw = req.time_from ?? ""
+        match parse_time_us(raw) {
+            .Some(t) => .Some(t),
+            .None => fail core_error("invalid time_from: ${raw}"),
+        }
+    } else {
+        .None
+    }
+    let to_us: Option<i64> = if req.time_to is .Some(_) {
+        let raw = req.time_to ?? ""
+        match parse_time_us(raw) {
+            .Some(t) => .Some(t),
+            .None => fail core_error("invalid time_to: ${raw}"),
+        }
+    } else {
+        .None
+    }
+    let inc: Vec<str> = req.tags_include ?? Vec.new<str>()
+    let exc: Vec<str> = req.tags_exclude ?? Vec.new<str>()
+    let wanted_flags: Vec<str> = req.flags ?? Vec.new<str>()
+    let wanted_flagids: Vec<str> = req.flagids ?? Vec.new<str>()
+    let and_mode = if req.tag_intersection_mode is .Some(m) {
+        std.text.eq_ignore_ascii_case(req.tag_intersection_mode ?? "", "and")
+    } else {
+        false
+    }
+    let limit: u64 = if req.limit is .Some(l) { l } else { 1000 }
+    let matcher: Option<regex.Matcher> = if req.regex_insensitive is .Some(_) {
+        let pat = req.regex_insensitive ?? ""
+        if pat.len() == 0 {
+            Option<regex.Matcher>.None
+        } else {
+            let wrapped = "(?i)${pat}"
+            try {
+                let m = regex.Matcher.compile(wrapped, regex.CompileOptions {})?
+                Option<regex.Matcher>.Some(m)
+            } catch {
+                regex.Refused { .. } => fail core_error("invalid regex: ${pat}"),
+            }
+        }
+    } else {
+        Option<regex.Matcher>.None
+    }
+
+    let out = Vec.new<FlowOut>()
+    let flows = store.data.flows.view_of()
+    let n = flows.len()
+    let idx = n
+    let rank: u64 = 1
+    while idx > 0 {
+        idx -= 1
+        let rec = flows[idx]
+        let mut_ok = true
+        if req.ip_src is .Some(_) {
+            if !ip_matches(rec.ip_src.clone(), req.ip_src ?? "") { mut_ok = false }
+        }
+        if mut_ok && req.ip_dst is .Some(_) {
+            if !ip_matches(rec.ip_dst.clone(), req.ip_dst ?? "") { mut_ok = false }
+        }
+        if mut_ok && req.port_src is .Some(p) {
+            if rec.port_src != p { mut_ok = false }
+        }
+        if mut_ok && req.port_dst is .Some(p) {
+            if rec.port_dst != p { mut_ok = false }
+        }
+        if mut_ok && from_us is .Some(t) {
+            if rec.time_us < t { mut_ok = false }
+        }
+        if mut_ok && to_us is .Some(t) {
+            if rec.time_us > t { mut_ok = false }
+        }
+        if mut_ok && inc.len() > 0 {
+            if and_mode {
+                if !list_all(rec.tags.clone(), inc) { mut_ok = false }
+            } else {
+                if !list_overlaps(rec.tags.clone(), inc) { mut_ok = false }
+            }
+        }
+        if mut_ok && exc.len() > 0 {
+            if list_overlaps(rec.tags.clone(), exc) { mut_ok = false }
+        }
+        if mut_ok && wanted_flags.len() > 0 {
+            if !list_overlaps(rec.flags.clone(), wanted_flags) { mut_ok = false }
+        }
+        if mut_ok && wanted_flagids.len() > 0 {
+            if !list_overlaps(rec.flagids.clone(), wanted_flagids) { mut_ok = false }
+        }
+        if mut_ok && req.service is .Some(_) {
+            if !service_matches(rec, req.service ?? "", services) { mut_ok = false }
+        }
+        if mut_ok && matcher is .Some(m) {
+            if !regex_hits(rec, m) { mut_ok = false }
+        }
+        if mut_ok {
+            out.push(flow_to_out(rec, rank, false))
+            rank += 1
+            if out.len() >= limit { break }
+        }
+    }
+    out
+}
+
+/// Detail view for one flow, including its items.
+pub fn flow_detail(store: Store, id: str) -> Option<FlowOut> {
+    match store_find(store, id) {
+        .Some(rec) => .Some(flow_to_out(rec, 0, true)),
+        .None => .None,
+    }
+}
+
+/// Distinct flags and flag ids observed in the store.
+pub fn flag_inventory(store: Store) -> FlagInventoryOut {
+    let flags = Vec.new<str>()
+    let flagids = Vec.new<str>()
+    for f in store.data.flagids {
+        if !flagids.contains(f.clone()) { flagids.push(f.clone()) }
+    }
+    for rec in store.data.flows {
+        for fl in rec.flags {
+            if !flags.contains(fl.clone()) { flags.push(fl.clone()) }
+        }
+        for fid in rec.flagids {
+            if !flagids.contains(fid.clone()) { flagids.push(fid.clone()) }
+        }
+    }
+    flags.sort()
+    flagids.sort()
+    let capped_flags = Vec.new<str>()
+    for i in 0..std.num.min(flags.len(), 500u64) { capped_flags.push(flags[i].clone()) }
+    let capped_ids = Vec.new<str>()
+    for i in 0..std.num.min(flagids.len(), 500u64) { capped_ids.push(flagids[i].clone()) }
+    FlagInventoryOut { flags: capped_flags, flagids: capped_ids }
+}
+
+/// Dashboard aggregate counters.
+pub fn store_overview(store: Store, services_count: u64) -> OverviewOut {
+    let flows = store.data.flows.clone()
+    let total = flows.len()
+    let flagged: u64 = 0
+    let packets: u64 = 0
+    let bytes: u64 = 0
+    let first_us: Option<i64> = .None
+    let last_us: Option<i64> = .None
+    for rec in flows {
+        if rec.flags.len() > 0 { flagged += 1 }
+        packets += rec.packets_count
+        bytes += rec.packets_size
+        if first_us is .None || rec.time_us < (first_us ?? 0) { first_us = .Some(rec.time_us) }
+        if last_us is .None || rec.time_us > (last_us ?? 0) { last_us = .Some(rec.time_us) }
+    }
+    let top = Vec.new<OverviewTag>()
+    for t in store.data.tags {
+        let count: u64 = 0
+        for rec in store.data.flows {
+            if rec.tags.contains(t) { count += 1 }
+        }
+        if count > 0 { top.push(OverviewTag { tag: t.clone(), count: count }) }
+    }
+    top.sort_by { a, b =>
+        if a.count == b.count { a.tag.cmp(b.tag) } else { b.count.cmp(a.count) }
+    }
+    let top10 = Vec.new<OverviewTag>()
+    for i in 0..std.num.min(top.len(), 10u64) { top10.push(top[i].clone()) }
+
+    let dests = Vec.new<OverviewDestination>()
+    for rec in store.data.flows {
+        let found = false
+        for i in 0..dests.len() {
+            if dests[i].ip == rec.ip_dst && dests[i].port == rec.port_dst {
+                dests[i].count += 1
+                found = true
+            }
+        }
+        if !found {
+            dests.push(OverviewDestination { ip: rec.ip_dst.clone(), port: rec.port_dst, count: 1 })
+        }
+    }
+    dests.sort_by { a, b =>
+        if a.count == b.count {
+            let c = a.ip.cmp(b.ip)
+            if c == std.Ordering.Equal { a.port.cmp(b.port) } else { c }
+        } else { b.count.cmp(a.count) }
+    }
+    let dest10 = Vec.new<OverviewDestination>()
+    for i in 0..std.num.min(dests.len(), 10u64) { dest10.push(dests[i].clone()) }
+
+    let buckets = Vec.new<OverviewBucket>()
+    if last_us is .Some(latest) {
+        let cutoff = latest - 86400 * 1000000
+        for rec in store.data.flows {
+            if rec.time_us > cutoff {
+                let stamp = format_time_us(rec.time_us)
+                let hour = "${stamp[0..10]} ${stamp[11..13]}:00"
+                let found = false
+                for i in 0..buckets.len() {
+                    if buckets[i].hour == hour {
+                        buckets[i].count += 1
+                        found = true
+                    }
+                }
+                if !found { buckets.push(OverviewBucket { hour: hour.clone(), count: 1 }) }
+            }
+        }
+        buckets.sort_by { a, b => a.hour.cmp(b.hour) }
+    }
+    let first_out: Option<str> = if first_us is .Some(t) { .Some(format_time_us(t)) } else { .None }
+    let last_out: Option<str> = if last_us is .Some(t) { .Some(format_time_us(t)) } else { .None }
+    OverviewOut {
+        flows: total,
+        flagged_flows: flagged,
+        flagids: store.data.flagids.len(),
+        tags: store.data.tags.len(),
+        services: services_count,
+        packets: packets,
+        bytes: bytes,
+        first_flow: first_out,
+        last_flow: last_out,
+        top_tags: top10,
+        destinations: dest10,
+        traffic_per_hour: buckets,
+    }
+}
+
+/// Tick buckets for the attack timeline. Ticks are 1-based after `tick_start`.
+pub fn stats_query(
+    store: Store,
+    cfg: Config,
+    service: Option<str>,
+    tick_from: Option<i64>,
+    tick_to: Option<i64>,
+    now_us: i64,
+) -> Vec<StatsOut> {
+    let tick_first = parse_time_us(cfg.tick_start.clone()) ?? 0
+    let tick_len_us = std.num.max(cfg.tick_length_ms, 1) * 1000
+    let tick_current = if now_us >= tick_first { (now_us - tick_first) / tick_len_us + 1 } else { 0 }
+    let mut_start: i64 = 0
+    let mut_end: i64 = tick_current
+    if tick_from is .None && tick_to is .None {
+        if store.data.flows.len() > 0 {
+            let min_us = store.data.flows[0].time_us
+            let max_us = store.data.flows[0].time_us
+            for rec in store.data.flows {
+                if rec.time_us < min_us { min_us = rec.time_us }
+                if rec.time_us > max_us { max_us = rec.time_us }
+            }
+            mut_start = std.num.max((min_us - tick_first) / tick_len_us, 0)
+            mut_end = std.num.max((max_us - tick_first) / tick_len_us, 0) + 1
+        } else {
+            mut_start = 0
+            mut_end = 1
+        }
+    } else {
+        mut_start = tick_from ?? 0
+        mut_end = tick_to ?? tick_current
+    }
+    if mut_end <= mut_start { mut_end = mut_start + 1 }
+    if mut_end - mut_start > 5000 { mut_end = mut_start + 5000 }
+
+    let stats = Vec.new<StatsOut>()
+    let i = mut_start
+    while i < mut_end {
+        stats.push(StatsOut {
+            tick: i,
+            flow_count: 0,
+            tag_flag_in: 0,
+            tag_flag_out: 0,
+            tag_blocked: 0,
+            tag_suricata: 0,
+            tag_enemy: 0,
+            flag_in: 0,
+            flag_out: 0,
+        })
+        i += 1
+    }
+    for rec in store.data.flows {
+        if service is .Some(_) {
+            if !service_matches(rec, service ?? "", cfg.services) { continue }
+        }
+        let tick = if rec.time_us >= tick_first { (rec.time_us - tick_first) / tick_len_us } else { -1 }
+        if tick < mut_start || tick >= mut_end { continue }
+        let at = (tick - mut_start).to_u64()
+        stats[at].flow_count += 1
+        stats[at].flag_in += rec.flags_in
+        stats[at].flag_out += rec.flags_out
+        if rec.tags.contains("flag-in") { stats[at].tag_flag_in += 1 }
+        if rec.tags.contains("flag-out") { stats[at].tag_flag_out += 1 }
+        if rec.tags.contains("blocked") { stats[at].tag_blocked += 1 }
+        if rec.tags.contains("suricata") { stats[at].tag_suricata += 1 }
+        if rec.tags.contains("enemy") { stats[at].tag_enemy += 1 }
+    }
+    stats
+}
+
+test "ip cidr matching and empty query decode" {
+    assert ip_matches("10.10.3.126", "10.10.3.0/24")
+    assert !ip_matches("10.10.4.1", "10.10.3.0/24")
+    assert ip_matches("10.10.3.126", "10.10.3.126")
+    let req: FlowQueryReq = std.json.decode<FlowQueryReq>("{}") ?? FlowQueryReq { limit: .Some(1) }
+    assert req.limit is .None
+    let store = store_new("/s/q.json")
+    let rec = FlowRec {
+        id: "00000000-0000-4000-8000-000000000001",
+        port_src: 1234,
+        port_dst: 5000,
+        ip_src: "10.10.3.126",
+        ip_dst: "10.10.3.1",
+        time_us: 1530098731000000,
+        duration_us: 1000,
+        pcap_id: "pcap-1",
+        pcap_name: "a.pcap",
+        link_parent_id: "",
+        link_child_id: "",
+        fingerprints: Vec.new<u64>(),
+        packets_count: 2,
+        packets_size: 10,
+        flags_in: 0,
+        flags_out: 0,
+        tags: ["tcp", "http"],
+        flags: Vec.new<str>(),
+        flagids: Vec.new<str>(),
+        items: Vec.new<ItemRec>(),
+    }
+    store.data.flows.push(rec)
+    let res: Vec<FlowOut> = flow_query(store, req, Vec.new<Service>())?
+    assert res.len() == 1
+    assert res[0].port_dst == 5000
+}

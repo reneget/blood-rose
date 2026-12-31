@@ -33,8 +33,19 @@ an environment-driven service map; introduces `/overview`, `/flags` and
 design system; rebuilds the container and compose configuration; and adds CI,
 documentation and configuration references.
 
+Changes in Blood Rose
+---------------------
+
+Blood Rose (https://github.com/reneget/blood-rose) is a fork of Lotus rewritten
+in the Blood programming language (toolchain 0.0.28). It replaces the Go and
+Python services, PostgreSQL/TimescaleDB storage and React frontend with a
+single Blood binary containing the pcap analyzer, JSON-file store, Lotus-compatible
+HTTP API and an embedded UI. The upstream Lotus API paths, response shapes,
+configuration variable names and GPL-3.0 licensing are preserved.
+
 License
 -------
 
-Lotus is distributed under the GNU General Public License v3.0. See LICENSE.
-Any redistribution must preserve this NOTICE and the upstream attribution.
+Lotus and Blood Rose are distributed under the GNU General Public License v3.0.
+See LICENSE. Any redistribution must preserve this NOTICE and the upstream
+attribution.

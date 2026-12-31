@@ -1,0 +1,948 @@
+namespace blood_rose
+
+/// Embedded single-page UI for Blood Rose (vanilla JS, no external assets).
+pub fn ui_html() -> str {
+    r#"<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blood Rose — Attack/Defence Traffic Analysis</title>
+<style>
+:root {
+  --bg: #0c0d10;
+  --bg-grad: radial-gradient(1200px 500px at 15% -10%, rgba(190,183,117,0.10), transparent 60%);
+  --panel: #14161a;
+  --panel2: #1a1d22;
+  --panel3: #20242b;
+  --line: #2a2f38;
+  --text: #ebe8df;
+  --muted: #8d929c;
+  --gold: #beb775;
+  --gold-dim: #8f8a57;
+  --gold-soft: rgba(190,183,117,0.14);
+  --red: #e06c6c;
+  --green: #6cc78e;
+  --blue: #6fa8dc;
+  --purple: #b28bd8;
+  --shadow: 0 18px 50px rgba(0,0,0,0.45);
+  --radius: 14px;
+}
+[data-theme="light"] {
+  --bg: #f4f1e7;
+  --bg-grad: radial-gradient(1200px 500px at 15% -10%, rgba(143,138,87,0.14), transparent 60%);
+  --panel: #fffdf7;
+  --panel2: #f5f1e5;
+  --panel3: #ece6d5;
+  --line: #dcd3bd;
+  --text: #25231c;
+  --muted: #716b5c;
+  --gold: #8b823d;
+  --gold-dim: #6f6830;
+  --gold-soft: rgba(139,130,61,0.13);
+  --red: #b84242;
+  --green: #2f8b55;
+  --blue: #2f6ea8;
+  --purple: #7d4fb0;
+  --shadow: 0 18px 40px rgba(70,60,30,0.16);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: var(--bg);
+  background-image: var(--bg-grad);
+  color: var(--text);
+  font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  min-height: 100vh;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.topbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 18px 28px; border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  backdrop-filter: blur(10px); position: sticky; top: 0; z-index: 20;
+}
+.brand { display: flex; align-items: center; gap: 14px; }
+.rose {
+  width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center;
+  color: #17150d; background: linear-gradient(135deg, #d6cf8b, #a59e5e);
+  font-size: 24px; box-shadow: 0 0 0 1px rgba(255,255,255,0.12), 0 8px 24px rgba(190,183,117,0.28);
+}
+.brand h1 {
+  margin: 0; font: 700 22px/1.1 "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  letter-spacing: 0.02em;
+}
+.brand .sub { margin: 3px 0 0; color: var(--muted); font-size: 12.5px; }
+.brand .sub .dot { color: var(--gold); }
+.top-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pill {
+  display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--panel2); font-size: 12px; color: var(--muted);
+}
+.pill-ok { color: var(--green); border-color: color-mix(in srgb, var(--green) 40%, var(--line)); }
+.pill-bad { color: var(--red); border-color: color-mix(in srgb, var(--red) 40%, var(--line)); }
+.btn {
+  border: 1px solid var(--line); background: var(--panel2); border-radius: 10px;
+  padding: 7px 12px; color: var(--text); transition: border-color .15s, background .15s, transform .1s;
+}
+.btn:hover { border-color: var(--gold-dim); background: var(--panel3); }
+.btn:active { transform: translateY(1px); }
+.btn.primary { background: var(--gold); border-color: var(--gold); color: #17150d; font-weight: 650; }
+.btn.primary:hover { background: #cfc884; border-color: #cfc884; }
+.btn.ghost { background: transparent; color: var(--muted); }
+.btn.ghost:hover { color: var(--text); background: var(--panel2); }
+.btn.small { padding: 4px 9px; font-size: 12px; border-radius: 8px; }
+.btn.danger { color: var(--red); }
+.tabs {
+  display: flex; gap: 6px; padding: 12px 28px 0; border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 65%, transparent); position: sticky; top: 79px; z-index: 15;
+  overflow-x: auto;
+}
+.tab {
+  border: 0; background: transparent; color: var(--muted); padding: 10px 16px;
+  border-bottom: 2px solid transparent; font-weight: 600; white-space: nowrap;
+}
+.tab:hover { color: var(--text); }
+.tab.active { color: var(--gold); border-bottom-color: var(--gold); }
+main { max-width: 1500px; margin: 0 auto; padding: 22px 28px 60px; }
+.tabpane { display: none; }
+.tabpane.active { display: block; }
+.grid2 { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 20px; align-items: start; }
+.card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 16px; box-shadow: 0 1px 0 rgba(255,255,255,0.02) inset;
+}
+.card h3 {
+  margin: 0 0 12px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.12em;
+  color: var(--muted); font-weight: 700;
+}
+.filters { position: sticky; top: 140px; }
+.filters .card + .card { margin-top: 14px; }
+.field { margin-bottom: 11px; }
+.field label { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 4px; letter-spacing: .03em; }
+.field input, .field select, .field textarea {
+  width: 100%; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--line);
+  background: var(--panel2); outline: none; color: var(--text);
+}
+.field input:focus, .field select:focus, .field textarea:focus {
+  border-color: var(--gold-dim); box-shadow: 0 0 0 3px var(--gold-soft);
+}
+.field .hint { color: var(--muted); font-size: 11px; margin-top: 3px; }
+.field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.tag-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.tag-check { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel2); cursor: pointer; user-select: none; }
+.tag-check input { accent-color: var(--gold); margin: 0; }
+.tag-check.inc { border-color: color-mix(in srgb, var(--gold) 55%, var(--line)); color: var(--gold); }
+.tag-check.exc { border-color: color-mix(in srgb, var(--red) 45%, var(--line)); color: var(--red); }
+.filters-actions { display: flex; gap: 8px; margin-top: 6px; }
+.filters-actions .btn { flex: 1; }
+.toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+.toolbar .count { color: var(--muted); font-size: 13px; }
+.toolbar .count b { color: var(--gold); }
+.flow-list { display: flex; flex-direction: column; gap: 10px; }
+.flow-card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  padding: 13px 15px; cursor: pointer; transition: border-color .15s, transform .15s, background .15s;
+}
+.flow-card:hover { border-color: var(--gold-dim); background: var(--panel2); transform: translateY(-1px); }
+.flow-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.flow-route { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13.5px; }
+.flow-route .ip { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.flow-route .arrow { color: var(--gold); }
+.flow-meta { color: var(--muted); font-size: 12px; display: flex; gap: 14px; flex-wrap: wrap; margin-top: 7px; }
+.flow-tags { display: flex; gap: 5px; flex-wrap: wrap; }
+.tag {
+  display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+  font-size: 11px; border: 1px solid var(--line); background: var(--panel2); color: var(--muted);
+}
+.tag.gold { color: var(--gold); border-color: color-mix(in srgb, var(--gold) 45%, var(--line)); background: var(--gold-soft); }
+.tag.red { color: var(--red); border-color: color-mix(in srgb, var(--red) 40%, var(--line)); }
+.tag.green { color: var(--green); border-color: color-mix(in srgb, var(--green) 40%, var(--line)); }
+.tag.blue { color: var(--blue); border-color: color-mix(in srgb, var(--blue) 40%, var(--line)); }
+.flag-chip { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); border: 1px solid color-mix(in srgb, var(--red) 35%, var(--line)); border-radius: 6px; padding: 1px 6px; }
+.empty { color: var(--muted); text-align: center; padding: 50px 20px; border: 1px dashed var(--line); border-radius: var(--radius); }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 18px; }
+.stat { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+.stat .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .1em; }
+.stat .value { font-size: 26px; font-weight: 750; margin-top: 4px; color: var(--gold); font-variant-numeric: tabular-nums; }
+.stat .sub { color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+.overview-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+.bar-row { display: grid; grid-template-columns: 120px minmax(0,1fr) 48px; align-items: center; gap: 10px; margin-bottom: 8px; font-size: 12.5px; }
+.bar-track { height: 9px; background: var(--panel2); border-radius: 999px; overflow: hidden; border: 1px solid var(--line); }
+.bar-fill { height: 100%; background: linear-gradient(90deg, var(--gold-dim), var(--gold)); border-radius: 999px; min-width: 2px; }
+.bar-row .n { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.table th { text-align: left; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.table td { padding: 7px 8px; border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.table tr:last-child td { border-bottom: 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 7px; }
+.chip { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; padding: 5px 10px; border-radius: 8px; background: var(--panel2); border: 1px solid var(--line); }
+.chip.flag { color: var(--red); border-color: color-mix(in srgb, var(--red) 35%, var(--line)); }
+.chip.flagid { color: var(--blue); border-color: color-mix(in srgb, var(--blue) 35%, var(--line)); }
+.section-title { font-size: 13px; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); margin: 18px 0 10px; }
+#timelineChart { width: 100%; height: 320px; display: block; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; color: var(--muted); font-size: 12px; margin-top: 10px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.modal { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 24px; background: rgba(0,0,0,0.62); backdrop-filter: blur(4px); }
+.modal.hidden { display: none; }
+.modal-box { width: min(1080px, 100%); max-height: 90vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
+.modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 18px 20px 14px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); z-index: 2; }
+.modal-head h2 { margin: 0; font: 700 19px/1.2 "Iowan Old Style", "Palatino Linotype", Georgia, serif; }
+.modal-head .sub { color: var(--muted); font-size: 12px; margin-top: 3px; word-break: break-all; }
+.modal-body { padding: 18px 20px 24px; }
+.detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 16px; }
+.detail-cell { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px; }
+.detail-cell .k { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .09em; }
+.detail-cell .v { margin-top: 2px; font-size: 13px; word-break: break-word; }
+.item { border: 1px solid var(--line); border-radius: 10px; margin-bottom: 10px; overflow: hidden; background: var(--panel2); }
+.item-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 11px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--panel3) 55%, transparent); font-size: 12px; flex-wrap: wrap; }
+.item-pre { margin: 0; padding: 11px 12px; max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.45; color: var(--text); }
+.copybox { margin-top: 10px; }
+.copybox pre { background: #0a0b0d; color: #d8d4c4; border: 1px solid var(--line); border-radius: 10px; padding: 12px; overflow: auto; max-height: 280px; font-size: 12px; }
+[data-theme="light"] .copybox pre { background: #1c1b17; color: #e9e4d4; }
+.modal-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 16px; }
+.spinner { color: var(--muted); padding: 24px; text-align: center; }
+@media (max-width: 900px) {
+  .grid2 { grid-template-columns: 1fr; }
+  .filters { position: static; }
+  .topbar { padding: 14px 16px; }
+  .tabs { top: 69px; padding: 8px 16px 0; }
+  main { padding: 16px; }
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="rose">✿</div>
+    <div>
+      <h1>Blood Rose</h1>
+      <p class="sub">Attack/Defence traffic analysis <span class="dot">•</span> <span id="versionLabel">v2.0.0</span></p>
+    </div>
+  </div>
+  <div class="top-actions">
+    <span id="healthPill" class="pill">checking…</span>
+    <button id="themeBtn" class="btn ghost" title="Toggle colour theme">◐ theme</button>
+    <button id="refreshBtn" class="btn ghost" title="Reload data">↻ refresh</button>
+  </div>
+</header>
+
+<nav class="tabs">
+  <button class="tab active" data-tab="flows">Flows</button>
+  <button class="tab" data-tab="overview">Overview</button>
+  <button class="tab" data-tab="flags">Flags</button>
+  <button class="tab" data-tab="timeline">Timeline</button>
+</nav>
+
+<main>
+  <section id="tab-flows" class="tabpane active">
+    <div class="grid2">
+      <aside class="filters">
+        <div class="card">
+          <h3>Query</h3>
+          <div class="field">
+            <label for="q_regex">Regex (case-insensitive)</label>
+            <input id="q_regex" placeholder="e.g. password|token" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="q_service">Service</label>
+            <select id="q_service"><option value="">all services</option></select>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="q_ip_dst">Destination IP / CIDR</label>
+              <input id="q_ip_dst" placeholder="10.0.0.0/24" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="q_port_dst">Dest port</label>
+              <input id="q_port_dst" type="number" min="0" max="65535" placeholder="80" autocomplete="off">
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="q_time_from">From (RFC 3339)</label>
+              <input id="q_time_from" placeholder="2018-06-27T13:00:00Z" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="q_time_to">To (RFC 3339)</label>
+              <input id="q_time_to" placeholder="2018-06-27T14:00:00Z" autocomplete="off">
+            </div>
+          </div>
+          <div class="field">
+            <label for="q_flags">Flags (comma separated)</label>
+            <input id="q_flags" placeholder="flag{...}" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="q_flagids">Flag IDs (comma separated)</label>
+            <input id="q_flagids" placeholder="flag-id" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="q_mode">Tag intersection</label>
+            <select id="q_mode">
+              <option value="OR">OR — any selected tag</option>
+              <option value="AND">AND — all selected tags</option>
+            </select>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Tags to include</h3>
+          <div id="includeTags" class="tag-grid"></div>
+        </div>
+        <div class="card">
+          <h3>Tags to exclude</h3>
+          <div id="excludeTags" class="tag-grid"></div>
+        </div>
+        <div class="card">
+          <div class="filters-actions">
+            <button id="applyBtn" class="btn primary">Apply filters</button>
+            <button id="resetBtn" class="btn ghost">Reset</button>
+          </div>
+        </div>
+      </aside>
+      <div>
+        <div class="toolbar">
+          <span id="resultCount" class="count">Loading…</span>
+          <button id="reloadFlowsBtn" class="btn small">↻ reload flows</button>
+        </div>
+        <div id="flowList" class="flow-list"><div class="spinner">Loading flows…</div></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-overview" class="tabpane">
+    <div id="overviewStats" class="stat-grid"></div>
+    <div class="overview-grid">
+      <div class="card">
+        <h3>Top tags</h3>
+        <div id="overviewTags"></div>
+      </div>
+      <div class="card">
+        <h3>Top destinations</h3>
+        <table class="table"><thead><tr><th>IP</th><th>Port</th><th>Flows</th></tr></thead><tbody id="overviewDests"></tbody></table>
+      </div>
+      <div class="card">
+        <h3>Traffic per hour (last 24h)</h3>
+        <div id="overviewHours"></div>
+      </div>
+      <div class="card">
+        <h3>Configured services</h3>
+        <table class="table"><thead><tr><th>Name</th><th>IP</th><th>Port</th></tr></thead><tbody id="overviewServices"></tbody></table>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-flags" class="tabpane">
+    <div class="card">
+      <h3>Captured flags</h3>
+      <div id="flagsList" class="chips"></div>
+    </div>
+    <div style="height:14px"></div>
+    <div class="card">
+      <h3>Flag IDs</h3>
+      <div id="flagidsList" class="chips"></div>
+    </div>
+  </section>
+
+  <section id="tab-timeline" class="tabpane">
+    <div class="card">
+      <h3>Flows per tick</h3>
+      <div class="field" style="max-width:280px">
+        <label for="tl_service">Service</label>
+        <select id="tl_service"><option value="">all services</option></select>
+      </div>
+      <svg id="timelineChart" viewBox="0 0 1000 320" preserveAspectRatio="none"></svg>
+      <div class="legend">
+        <span><i style="background:var(--gold)"></i>flows</span>
+        <span><i style="background:var(--red)"></i>flag-in</span>
+        <span><i style="background:var(--blue)"></i>flag-out</span>
+        <span><i style="background:var(--purple)"></i>blocked</span>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="modal" class="modal hidden">
+  <div class="modal-box">
+    <div class="modal-head">
+      <div>
+        <h2 id="modalTitle">Flow</h2>
+        <div id="modalSub" class="sub mono"></div>
+      </div>
+      <button id="modalClose" class="btn ghost">✕ close</button>
+    </div>
+    <div class="modal-body" id="modalBody"></div>
+  </div>
+</div>
+
+<script>
+'use strict';
+const state = {
+  flows: [],
+  tags: [],
+  services: [],
+  tickInfo: null,
+  overview: null,
+  flags: { flags: [], flagids: [] },
+  stats: [],
+  detail: null,
+  theme: 'dark',
+};
+
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  const text = await res.text();
+  if (!res.ok) {
+    let msg = text;
+    try { const j = JSON.parse(text); if (j && j.error) msg = j.error; } catch (e) {}
+    throw new Error(msg || ('HTTP ' + res.status));
+  }
+  const ct = res.headers.get('content-type') || '';
+  if (ct.includes('application/json')) {
+    try { return JSON.parse(text); } catch (e) { return text; }
+  }
+  return text;
+}
+
+function fmtBytes(n) {
+  n = Number(n || 0);
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+  return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+}
+
+function fmtTime(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return iso;
+  return d.toISOString().replace('T', ' ').replace(/\.\d+Z$/, 'Z');
+}
+
+function tagClass(tag) {
+  if (tag === 'starred') return 'gold';
+  if (tag === 'flag-in' || tag === 'flag-out' || tag === 'flagid-in' || tag === 'flagid-out') return 'red';
+  if (tag === 'blocked') return 'red';
+  if (tag === 'http' || tag === 'tcp' || tag === 'udp') return 'blue';
+  if (tag === 'suricata' || tag === 'enemy') return 'green';
+  return '';
+}
+
+function tagHtml(tag) {
+  return '<span class="tag ' + tagClass(tag) + '">' + esc(tag) + '</span>';
+}
+
+function serviceName(flow) {
+  for (const s of state.services) {
+    if (s.ip === flow.ip_dst && (s.port === -1 || s.port === flow.port_dst)) return s.name;
+  }
+  return '';
+}
+
+function splitCsv(v) {
+  return String(v || '').split(',').map((x) => x.trim()).filter((x) => x.length > 0);
+}
+
+function selectedTags(containerId) {
+  const out = [];
+  document.querySelectorAll('#' + containerId + ' input[type=checkbox]').forEach((el) => {
+    if (el.checked) out.push(el.value);
+  });
+  return out;
+}
+
+function buildQuery() {
+  const body = {};
+  const regex = $('q_regex').value.trim();
+  if (regex) body.regex_insensitive = regex;
+  const service = $('q_service').value;
+  if (service) body.service = service;
+  const ip = $('q_ip_dst').value.trim();
+  if (ip) body.ip_dst = ip;
+  const port = $('q_port_dst').value.trim();
+  if (port !== '') body.port_dst = Number(port);
+  const from = $('q_time_from').value.trim();
+  if (from) body.time_from = from;
+  const to = $('q_time_to').value.trim();
+  if (to) body.time_to = to;
+  const flags = splitCsv($('q_flags').value);
+  if (flags.length) body.flags = flags;
+  const flagids = splitCsv($('q_flagids').value);
+  if (flagids.length) body.flagids = flagids;
+  const inc = selectedTags('includeTags');
+  if (inc.length) body.tags_include = inc;
+  const exc = selectedTags('excludeTags');
+  if (exc.length) body.tags_exclude = exc;
+  if (inc.length > 1) body.tag_intersection_mode = $('q_mode').value;
+  return body;
+}
+
+async function loadHealth() {
+  try {
+    const h = await api('/health');
+    $('healthPill').textContent = '● ' + (h.status || 'ok') + ' · ' + (h.version || '');
+    $('healthPill').className = 'pill pill-ok';
+  } catch (e) {
+    $('healthPill').textContent = '● offline';
+    $('healthPill').className = 'pill pill-bad';
+  }
+}
+
+async function loadMeta() {
+  await loadHealth();
+  try {
+    const v = await api('/version');
+    $('versionLabel').textContent = 'v' + (v.version || '2.0.0');
+  } catch (e) {}
+  try { state.tags = await api('/tags'); } catch (e) { state.tags = []; }
+  try { state.services = await api('/services'); } catch (e) { state.services = []; }
+  try { state.tickInfo = await api('/tick_info'); } catch (e) { state.tickInfo = null; }
+  renderTagPickers();
+  renderServicePickers();
+}
+
+function renderTagPickers() {
+  const inc = $('includeTags');
+  const exc = $('excludeTags');
+  inc.innerHTML = '';
+  exc.innerHTML = '';
+  for (const t of state.tags) {
+    const li = document.createElement('label');
+    li.className = 'tag-check inc';
+    li.innerHTML = '<input type="checkbox" value="' + esc(t) + '"><span>' + esc(t) + '</span>';
+    inc.appendChild(li);
+    const le = document.createElement('label');
+    le.className = 'tag-check exc';
+    le.innerHTML = '<input type="checkbox" value="' + esc(t) + '"><span>' + esc(t) + '</span>';
+    exc.appendChild(le);
+  }
+}
+
+function renderServicePickers() {
+  const fill = (id) => {
+    const sel = $(id);
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">all services</option>';
+    const seen = new Set();
+    for (const s of state.services) {
+      if (seen.has(s.name)) continue;
+      seen.add(s.name);
+      const opt = document.createElement('option');
+      opt.value = s.name;
+      opt.textContent = s.name + ' (' + s.ip + ':' + (s.port === -1 ? '*' : s.port) + ')';
+      sel.appendChild(opt);
+    }
+    sel.value = cur;
+  };
+  fill('q_service');
+  fill('tl_service');
+}
+
+async function loadFlows() {
+  const list = $('flowList');
+  list.innerHTML = '<div class="spinner">Querying flows…</div>';
+  try {
+    const flows = await api('/query', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify(buildQuery()),
+    });
+    state.flows = Array.isArray(flows) ? flows : [];
+    renderFlows();
+  } catch (e) {
+    list.innerHTML = '<div class="empty">Query failed: ' + esc(e.message) + '</div>';
+    $('resultCount').textContent = '0 flows';
+  }
+}
+
+function renderFlows() {
+  const list = $('flowList');
+  const flows = state.flows;
+  $('resultCount').innerHTML = '<b>' + flows.length + '</b> flow' + (flows.length === 1 ? '' : 's') + ' shown';
+  if (!flows.length) {
+    list.innerHTML = '<div class="empty">No flows match the current filters.<br>Try ingesting a pcap with <span class="mono">blood-rose ingest &lt;file.pcap&gt;</span> or relax the query.</div>';
+    return;
+  }
+  const html = [];
+  for (const f of flows) {
+    const svc = serviceName(f);
+    const tags = (f.tags || []).map(tagHtml).join('');
+    const flags = (f.flags || []).map((x) => '<span class="flag-chip">' + esc(x) + '</span>').join(' ');
+    html.push(
+      '<div class="flow-card" data-id="' + esc(f.id) + '">' +
+        '<div class="flow-top">' +
+          '<div class="flow-route">' +
+            '<span class="ip">' + esc(f.ip_src) + ':' + esc(f.port_src) + '</span>' +
+            '<span class="arrow">→</span>' +
+            '<span class="ip">' + esc(f.ip_dst) + ':' + esc(f.port_dst) + '</span>' +
+            (svc ? '<span class="tag gold">' + esc(svc) + '</span>' : '') +
+          '</div>' +
+          '<div class="flow-tags">' + tags + '</div>' +
+        '</div>' +
+        '<div class="flow-meta">' +
+          '<span>' + esc(fmtTime(f.time)) + '</span>' +
+          '<span>' + Number(f.packets_count || 0) + ' packets</span>' +
+          '<span>' + esc(fmtBytes(f.packets_size)) + '</span>' +
+          '<span>' + Number(f.duration || 0).toFixed(3) + ' s</span>' +
+          '<span>' + esc(f.pcap_name || '') + '</span>' +
+          (flags ? '<span>' + flags + '</span>' : '') +
+        '</div>' +
+      '</div>'
+    );
+  }
+  list.innerHTML = html.join('');
+  list.querySelectorAll('.flow-card').forEach((el) => {
+    el.addEventListener('click', () => openFlow(el.getAttribute('data-id')));
+  });
+}
+
+function b64ToBytes(b64) {
+  try {
+    const bin = atob(b64 || '');
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch (e) {
+    return new Uint8Array(0);
+  }
+}
+
+function bytesToDisplay(bytes) {
+  const dec = new TextDecoder('utf-8', { fatal: false });
+  const text = dec.decode(bytes);
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 9 || c === 10 || c === 13) out += text[i];
+    else if (c < 32 || c === 127) out += '·';
+    else out += text[i];
+  }
+  return out;
+}
+
+function bytesToHex(bytes, limit) {
+  const n = Math.min(bytes.length, limit || 256);
+  let out = '';
+  for (let i = 0; i < n; i++) {
+    out += bytes[i].toString(16).padStart(2, '0');
+    if (i % 16 === 15) out += '\n'; else out += ' ';
+  }
+  if (bytes.length > n) out += '\n… ' + (bytes.length - n) + ' more bytes';
+  return out;
+}
+
+async function openFlow(id) {
+  const modal = $('modal');
+  modal.classList.remove('hidden');
+  $('modalTitle').textContent = 'Flow';
+  $('modalSub').textContent = id;
+  $('modalBody').innerHTML = '<div class="spinner">Loading flow detail…</div>';
+  try {
+    const flow = await api('/flow/' + encodeURIComponent(id));
+    state.detail = flow;
+    renderFlowDetail(flow);
+  } catch (e) {
+    $('modalBody').innerHTML = '<div class="empty">Could not load flow: ' + esc(e.message) + '</div>';
+  }
+}
+
+function renderFlowDetail(flow) {
+  const svc = serviceName(flow);
+  $('modalTitle').textContent = 'Flow ' + flow.ip_src + ':' + flow.port_src + ' → ' + flow.ip_dst + ':' + flow.port_dst;
+  $('modalSub').textContent = flow.id + (flow.pcap_name ? ' · ' + flow.pcap_name : '');
+  const starred = (flow.tags || []).includes('starred');
+  const cells = [
+    ['Source', flow.ip_src + ':' + flow.port_src],
+    ['Destination', flow.ip_dst + ':' + flow.port_dst],
+    ['Service', svc || '—'],
+    ['Time', fmtTime(flow.time)],
+    ['Duration', Number(flow.duration || 0).toFixed(6) + ' s'],
+    ['Packets', String(flow.packets_count || 0)],
+    ['Size', fmtBytes(flow.packets_size)],
+    ['Flags in / out', String(flow.flags_in || 0) + ' / ' + String(flow.flags_out || 0)],
+    ['PCAP', flow.pcap_name || '—'],
+    ['PCAP id', flow.pcap_id || '—'],
+  ];
+  const tags = (flow.tags || []).map(tagHtml).join('');
+  const flags = (flow.flags || []).map((x) => '<span class="flag-chip">' + esc(x) + '</span>').join(' ');
+  const flagids = (flow.flagids || []).map((x) => '<span class="tag blue">' + esc(x) + '</span>').join(' ');
+  const items = flow.items || [];
+  let itemsHtml = '';
+  if (!items.length) {
+    itemsHtml = '<div class="empty">This flow has no captured payload items.</div>';
+  } else {
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const bytes = b64ToBytes(it.data);
+      const shown = bytesToDisplay(bytes);
+      itemsHtml +=
+        '<div class="item">' +
+          '<div class="item-head">' +
+            '<span><span class="tag ' + (it.direction === 'c' ? 'gold' : 'blue') + '">' + (it.direction === 'c' ? 'client → server' : 'server → client') + '</span> ' +
+            '<span class="tag">' + esc(it.kind) + '</span> ' +
+            '<span class="mono">' + esc(fmtTime(it.time)) + '</span> <span class="mono">(' + bytes.length + ' bytes)</span></span>' +
+            '<span style="display:flex;gap:6px;flex-wrap:wrap">' +
+              '<button class="btn small item-py" data-index="' + i + '">python request</button>' +
+              '<button class="btn small item-hex" data-index="' + i + '">hex</button>' +
+            '</span>' +
+          '</div>' +
+          '<pre class="item-pre" data-text-index="' + i + '">' + esc(shown || '(empty)') + '</pre>' +
+        '</div>';
+    }
+  }
+  $('modalBody').innerHTML =
+    '<div class="detail-grid">' +
+      cells.map((c) => '<div class="detail-cell"><div class="k">' + esc(c[0]) + '</div><div class="v">' + esc(c[1]) + '</div></div>').join('') +
+    '</div>' +
+    '<div class="modal-actions">' +
+      '<button id="starBtn" class="btn ' + (starred ? 'primary' : '') + '">' + (starred ? '★ starred' : '☆ star flow') + '</button>' +
+      '<button id="copyPyBtn" class="btn">copy python script</button>' +
+      '<button id="copyPwnBtn" class="btn">copy pwntools script</button>' +
+      '<button id="showPyBtn" class="btn ghost">show python</button>' +
+      '<button id="showPwnBtn" class="btn ghost">show pwntools</button>' +
+    '</div>' +
+    '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">' + tags + ' ' + flags + ' ' + flagids + '</div>' +
+    '<h3 class="section-title">Payload items</h3>' +
+    itemsHtml +
+    '<div id="convertOut" class="copybox" style="display:none"></div>';
+
+  $('starBtn').addEventListener('click', async () => {
+    try {
+      await api('/star', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: flow.id, star: !starred }),
+      });
+      await openFlow(flow.id);
+      loadFlows();
+    } catch (e) { alert('Star failed: ' + e.message); }
+  });
+  const showText = async (url, label) => {
+    const out = $('convertOut');
+    out.style.display = 'block';
+    out.innerHTML = '<div class="spinner">Generating…</div>';
+    try {
+      const text = await api(url);
+      out.innerHTML = '<h3 class="section-title">' + esc(label) + '</h3><pre>' + esc(text) + '</pre>';
+    } catch (e) {
+      out.innerHTML = '<div class="empty">Conversion failed: ' + esc(e.message) + '</div>';
+    }
+  };
+  $('showPyBtn').addEventListener('click', () => showText('/to_python_request/' + encodeURIComponent(flow.id), 'Python requests script'));
+  $('showPwnBtn').addEventListener('click', () => showText('/to_pwn/' + encodeURIComponent(flow.id), 'pwntools script'));
+  const copyUrl = async (url) => {
+    try {
+      const text = await api(url);
+      await navigator.clipboard.writeText(text);
+      flash('Copied to clipboard');
+    } catch (e) { alert('Copy failed: ' + e.message); }
+  };
+  $('copyPyBtn').addEventListener('click', () => copyUrl('/to_python_request/' + encodeURIComponent(flow.id)));
+  $('copyPwnBtn').addEventListener('click', () => copyUrl('/to_pwn/' + encodeURIComponent(flow.id)));
+  document.querySelectorAll('.item-py').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = btn.getAttribute('data-index');
+      showText('/to_single_python_request?id=' + encodeURIComponent(flow.id) + '&index=' + encodeURIComponent(idx) + '&tokenize=0&use_requests_session=1', 'Python request for item ' + idx);
+    });
+  });
+  document.querySelectorAll('.item-hex').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.getAttribute('data-index'));
+      const pre = document.querySelector('[data-text-index="' + idx + '"]');
+      if (!pre) return;
+      const bytes = b64ToBytes(items[idx].data);
+      if (btn.getAttribute('data-mode') === 'hex') {
+        pre.textContent = bytesToDisplay(bytes) || '(empty)';
+        btn.setAttribute('data-mode', 'text');
+        btn.textContent = 'hex';
+      } else {
+        pre.textContent = bytesToHex(bytes, 1024);
+        btn.setAttribute('data-mode', 'hex');
+        btn.textContent = 'text';
+      }
+    });
+  });
+}
+
+function flash(msg) {
+  const el = document.createElement('div');
+  el.textContent = msg;
+  el.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--gold);color:#17150d;padding:9px 16px;border-radius:999px;font-weight:650;z-index:99;box-shadow:var(--shadow)';
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 1800);
+}
+
+async function loadOverview() {
+  try {
+    const o = await api('/overview');
+    state.overview = o;
+    const stats = [
+      ['Flows', String(o.flows ?? 0), 'total captured'],
+      ['Flagged flows', String(o.flagged_flows ?? 0), 'contain a flag'],
+      ['Flag IDs', String(o.flagids ?? 0), 'known identifiers'],
+      ['Tags', String(o.tags ?? 0), 'registered tags'],
+      ['Services', String(o.services ?? 0), 'configured targets'],
+      ['Packets', String(o.packets ?? 0), 'across all flows'],
+      ['Bytes', fmtBytes(o.bytes ?? 0), 'captured payload'],
+      ['First flow', o.first_flow ? fmtTime(o.first_flow) : '—', ''],
+      ['Last flow', o.last_flow ? fmtTime(o.last_flow) : '—', ''],
+    ];
+    $('overviewStats').innerHTML = stats.map((s) =>
+      '<div class="stat"><div class="label">' + esc(s[0]) + '</div><div class="value">' + esc(s[1]) + '</div>' +
+      (s[2] ? '<div class="sub">' + esc(s[2]) + '</div>' : '') + '</div>'
+    ).join('');
+    const top = o.top_tags || [];
+    const maxTag = Math.max(1, ...top.map((t) => Number(t.count || 0)));
+    $('overviewTags').innerHTML = top.length ? top.map((t) =>
+      '<div class="bar-row"><span>' + esc(t.tag) + '</span>' +
+      '<div class="bar-track"><div class="bar-fill" style="width:' + (100 * Number(t.count) / maxTag).toFixed(1) + '%"></div></div>' +
+      '<span class="n">' + esc(t.count) + '</span></div>'
+    ).join('') : '<div class="empty">No tags yet</div>';
+    const dests = o.destinations || [];
+    $('overviewDests').innerHTML = dests.length ? dests.map((d) =>
+      '<tr><td class="mono">' + esc(d.ip) + '</td><td>' + esc(d.port) + '</td><td>' + esc(d.count) + '</td></tr>'
+    ).join('') : '<tr><td colspan="3" style="color:var(--muted)">No flows</td></tr>';
+    const hours = o.traffic_per_hour || [];
+    const maxH = Math.max(1, ...hours.map((h) => Number(h.count || 0)));
+    $('overviewHours').innerHTML = hours.length ? hours.map((h) =>
+      '<div class="bar-row"><span class="mono">' + esc(h.hour) + '</span>' +
+      '<div class="bar-track"><div class="bar-fill" style="width:' + (100 * Number(h.count) / maxH).toFixed(1) + '%"></div></div>' +
+      '<span class="n">' + esc(h.count) + '</span></div>'
+    ).join('') : '<div class="empty">No traffic in the last 24h window</div>';
+    $('overviewServices').innerHTML = state.services.length ? state.services.map((s) =>
+      '<tr><td>' + esc(s.name) + '</td><td class="mono">' + esc(s.ip) + '</td><td>' + (s.port === -1 ? '*' : esc(s.port)) + '</td></tr>'
+    ).join('') : '<tr><td colspan="3" style="color:var(--muted)">No services configured</td></tr>';
+  } catch (e) {
+    $('overviewStats').innerHTML = '<div class="empty">Overview failed: ' + esc(e.message) + '</div>';
+  }
+}
+
+async function loadFlags() {
+  try {
+    const f = await api('/flags');
+    state.flags = f;
+    $('flagsList').innerHTML = (f.flags || []).length
+      ? f.flags.map((x) => '<span class="chip flag">' + esc(x) + '</span>').join('')
+      : '<span style="color:var(--muted)">No flags captured yet</span>';
+    $('flagidsList').innerHTML = (f.flagids || []).length
+      ? f.flagids.map((x) => '<span class="chip flagid">' + esc(x) + '</span>').join('')
+      : '<span style="color:var(--muted)">No flag IDs observed yet</span>';
+  } catch (e) {
+    $('flagsList').innerHTML = '<div class="empty">Failed: ' + esc(e.message) + '</div>';
+  }
+}
+
+async function loadTimeline() {
+  const svg = $('timelineChart');
+  const service = $('tl_service').value;
+  let url = '/stats';
+  if (service) url += '?service=' + encodeURIComponent(service);
+  try {
+    const stats = await api(url);
+    state.stats = Array.isArray(stats) ? stats : [];
+    renderTimeline(state.stats);
+  } catch (e) {
+    svg.innerHTML = '<text x="20" y="40" fill="var(--red)" font-size="16">Timeline failed: ' + esc(e.message) + '</text>';
+  }
+}
+
+function renderTimeline(stats) {
+  const svg = $('timelineChart');
+  const W = 1000, H = 320, padL = 44, padR = 16, padT = 18, padB = 36;
+  const innerW = W - padL - padR, innerH = H - padT - padB;
+  if (!stats.length) {
+    svg.innerHTML = '<text x="500" y="160" text-anchor="middle" fill="var(--muted)" font-size="16">No tick data</text>';
+    return;
+  }
+  const maxVal = Math.max(1, ...stats.map((s) => Math.max(Number(s.flow_count || 0), Number(s.tag_flag_in || 0), Number(s.tag_flag_out || 0), Number(s.tag_blocked || 0))));
+  const n = stats.length;
+  const step = innerW / n;
+  const barW = Math.max(2, Math.min(26, step * 0.7));
+  let out = '';
+  for (let i = 0; i < 4; i++) {
+    const y = padT + innerH - (innerH * i / 3);
+    const val = Math.round(maxVal * i / 3);
+    out += '<line x1="' + padL + '" y1="' + y + '" x2="' + (W - padR) + '" y2="' + y + '" stroke="var(--line)" stroke-width="1"/>';
+    out += '<text x="' + (padL - 8) + '" y="' + (y + 4) + '" text-anchor="end" fill="var(--muted)" font-size="11">' + val + '</text>';
+  }
+  const labelEvery = Math.max(1, Math.ceil(n / 12));
+  for (let i = 0; i < n; i++) {
+    const s = stats[i];
+    const x = padL + i * step + (step - barW) / 2;
+    const series = [
+      [Number(s.flow_count || 0), 'var(--gold)'],
+      [Number(s.tag_flag_in || 0), 'var(--red)'],
+      [Number(s.tag_flag_out || 0), 'var(--blue)'],
+      [Number(s.tag_blocked || 0), 'var(--purple)'],
+    ];
+    const bw = Math.max(1.5, barW / series.length);
+    for (let k = 0; k < series.length; k++) {
+      const h = innerH * series[k][0] / maxVal;
+      const bx = x + k * bw;
+      const by = padT + innerH - h;
+      out += '<rect x="' + bx.toFixed(2) + '" y="' + by.toFixed(2) + '" width="' + bw.toFixed(2) + '" height="' + Math.max(0, h).toFixed(2) + '" fill="' + series[k][1] + '" rx="1">' +
+        '<title>tick ' + esc(s.tick) + ' · flows ' + series[0][0] + ' · flag-in ' + series[1][0] + ' · flag-out ' + series[2][0] + ' · blocked ' + series[3][0] + '</title></rect>';
+    }
+    if (i % labelEvery === 0) {
+      out += '<text x="' + (padL + i * step + step / 2) + '" y="' + (H - 12) + '" text-anchor="middle" fill="var(--muted)" font-size="10">' + esc(s.tick) + '</text>';
+    }
+  }
+  svg.innerHTML = out;
+}
+
+function switchTab(name) {
+  document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.getAttribute('data-tab') === name));
+  document.querySelectorAll('.tabpane').forEach((p) => p.classList.toggle('active', p.id === 'tab-' + name));
+  if (name === 'overview') loadOverview();
+  if (name === 'flags') loadFlags();
+  if (name === 'timeline') loadTimeline();
+}
+
+function applyTheme(theme) {
+  state.theme = theme;
+  document.documentElement.setAttribute('data-theme', theme);
+  try { localStorage.setItem('blood-rose-theme', theme); } catch (e) {}
+}
+
+async function init() {
+  try {
+    const saved = localStorage.getItem('blood-rose-theme');
+    if (saved === 'light' || saved === 'dark') applyTheme(saved);
+  } catch (e) {}
+  document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => switchTab(b.getAttribute('data-tab'))));
+  $('themeBtn').addEventListener('click', () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'));
+  $('refreshBtn').addEventListener('click', async () => {
+    await loadMeta();
+    await loadFlows();
+    const active = document.querySelector('.tab.active');
+    if (active) switchTab(active.getAttribute('data-tab'));
+  });
+  $('applyBtn').addEventListener('click', loadFlows);
+  $('reloadFlowsBtn').addEventListener('click', loadFlows);
+  $('resetBtn').addEventListener('click', () => {
+    document.querySelectorAll('.filters input').forEach((el) => { if (el.type === 'checkbox') el.checked = false; else el.value = ''; });
+    $('q_service').value = '';
+    $('q_mode').value = 'OR';
+    loadFlows();
+  });
+  $('q_service').addEventListener('change', loadFlows);
+  $('tl_service').addEventListener('change', loadTimeline);
+  $('modalClose').addEventListener('click', () => $('modal').classList.add('hidden'));
+  $('modal').addEventListener('click', (e) => { if (e.target === $('modal')) $('modal').classList.add('hidden'); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('modal').classList.add('hidden'); });
+
+  await loadMeta();
+  await loadFlows();
+  await loadOverview();
+}
+init();
+</script>
+</body>
+</html>
+"#
+}

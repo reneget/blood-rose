@@ -1,34 +1,29 @@
 SHELL := /bin/bash
-VERSION ?= 1.1.1
-GO ?= go
-LOTUSCTL := tools/lotusctl
-BUILD_DIR := build
-DIST_DIR := dist
+BLOOD ?= blood
+OUT ?= build/blood-rose
 
-.PHONY: build test vet fmt package release clean
+.PHONY: build test check lint verify run clean
 
 build:
-	@mkdir -p $(BUILD_DIR)
-	cd $(LOTUSCTL) && CGO_ENABLED=0 $(GO) build -trimpath \
-		-ldflags "-s -w -X main.version=$(VERSION)" -o ../../$(BUILD_DIR)/lotus .
+	@mkdir -p build
+	$(BLOOD) build blood_rose.main -o $(OUT)
 
 test:
-	cd $(LOTUSCTL) && $(GO) test -race ./...
+	$(BLOOD) test libs/rose-core
+	$(BLOOD) test apps/blood-rose
 
-vet:
-	cd $(LOTUSCTL) && $(GO) vet ./...
+check:
+	$(BLOOD) check libs/rose-core
+	$(BLOOD) check apps/blood-rose
 
-fmt:
-	cd $(LOTUSCTL) && gofmt -w *.go
+lint:
+	$(BLOOD) lint libs/rose-core
+	$(BLOOD) lint apps/blood-rose
 
-# Build all release packages into dist/: .tar.gz, .deb, .rpm, Arch
-# .pkg.tar.zst, Windows .zip, PKGBUILD, install.sh and SHA256SUMS.
-# Requires go, dpkg-deb, rpmbuild, zstd, python3, zip, tar and sha256sum.
-package:
-	VERSION="$(VERSION)" ./scripts/package.sh
+verify: check lint test
 
-# Full gate: tests, vet and packages.
-release: test vet package
+run: build
+	$(OUT) --port 8080
 
 clean:
-	rm -rf $(BUILD_DIR) $(DIST_DIR)
+	rm -rf build

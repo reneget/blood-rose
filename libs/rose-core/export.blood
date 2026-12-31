@@ -1,0 +1,243 @@
+namespace rose_core
+
+fn push_hex(mut out: Vec<u8>, b: u8) {
+    let digits = "0123456789abcdef"
+    let db = std.bytes.of_str(digits)
+    let dv = db.view_of()
+    out.push(dv[(b >> 4).to_u64()])
+    out.push(dv[(b & 0x0f).to_u64()])
+}
+
+fn escape_pwn_bytes(data: [u8]) -> str {
+    let out = Vec.new<u8>()
+    for i in 0..data.len() {
+        let b = data[i]
+        if b >= 0x20 && b < 0x7f && b != '\\' && b != '"' {
+            out.push(b)
+        } else {
+            out.push('\\')
+            out.push('x')
+            push_hex(mut out, b)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Python string literal for `s` (single quotes).
+pub fn py_repr(s: str) -> str {
+    let out = Vec.new<u8>()
+    out.push('\'')
+    let owner = std.bytes.of_str(s)
+    let v = owner.view_of()
+    for i in 0..v.len() {
+        let b = v[i]
+        if b == '\\' {
+            out.push('\\')
+            out.push('\\')
+        } else if b == '\'' {
+            out.push('\\')
+            out.push('\'')
+        } else if b == '\n' {
+            out.push('\\')
+            out.push('n')
+        } else if b == '\r' {
+            out.push('\\')
+            out.push('r')
+        } else if b == '\t' {
+            out.push('\\')
+            out.push('t')
+        } else if b < 0x20 || b >= 0x7f {
+            out.push('\\')
+            out.push('x')
+            push_hex(mut out, b)
+        } else {
+            out.push(b)
+        }
+    }
+    out.push('\'')
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn split_once_export(s: str, sep: str) -> Option<(str, str)> {
+    let owner = std.bytes.of_str(s)
+    let v = owner.view_of()
+    let sep_owner = std.bytes.of_str(sep)
+    let sv = sep_owner.view_of()
+    if sv.len() == 0 || sv.len() > v.len() { return .None }
+    let i: u64 = 0
+    while i + sv.len() <= v.len() {
+        let same = true
+        let j: u64 = 0
+        while j < sv.len() {
+            if v[i + j] != sv[j] { same = false }
+            j += 1
+        }
+        if same {
+            return .Some((s[0..i].clone(), s[i + sv.len()..s.len()].clone()))
+        }
+        i += 1
+    }
+    .None
+}
+
+struct ParsedRequest {
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+    body: str,
+    has_body: bool,
+}
+
+fn parse_http_request(data: [u8]) -> Option<ParsedRequest> {
+    let text = std.text.from_utf8_lossy(data)
+    let split = split_once_export(text, "\r\n\r\n")
+    let (head, body): (str, str) = if split is .Some(pair) {
+        (pair.0.clone(), pair.1.clone())
+    } else {
+        (text, "")
+    }
+    let lines = head.split("\r\n")
+    if lines.len() == 0 { return .None }
+    let first = lines[0]
+    let sp1 = split_once_export(first.clone(), " ")
+    if sp1 is .None { return .None }
+    let rest = sp1 ?? ("", "")
+    let method = rest.0.clone()
+    let rest2 = split_once_export(rest.1.clone(), " ")
+    let path: str = if rest2 is .Some(p) { p.0.clone() } else { rest.1.clone() }
+    let hdrs = Vec.new<(str, str)>()
+    for i in 1..lines.len() {
+        let line = lines[i]
+        let colon = split_once_export(line.clone(), ":")
+        if colon is .Some(pair) {
+            let name = pair.0.trim()
+            let value = pair.1.trim()
+            let lower = std.text.ascii_lower_str(name.clone())
+            let blocked = lower == "content-length" || lower == "accept-encoding" || lower == "connection" || lower == "accept" || lower == "host"
+            if !blocked { hdrs.push((name.clone(), value.clone())) }
+        }
+    }
+    let has_body = body.len() > 0
+    .Some(ParsedRequest {
+        method: method,
+        path: path,
+        headers: hdrs,
+        body: body,
+        has_body: has_body,
+    })
+}
+
+fn valid_method(m: str) -> Option<str> {
+    let lower = std.text.ascii_lower_str(m)
+    if lower == "delete" || lower == "get" || lower == "head" || lower == "options" || lower == "patch" || lower == "post" || lower == "put" {
+        .Some(lower)
+    } else {
+        .None
+    }
+}
+
+fn headers_repr(headers: Vec<(str, str)>) -> str {
+    let out = "{"
+    let first = true
+    for pair in headers {
+        if !first { out.push(", ") }
+        first = false
+        out.push(py_repr(pair.0.clone()))
+        out.push(": ")
+        out.push(py_repr(pair.1.clone()))
+    }
+    out.push("}")
+    out
+}
+
+fn request_script(req: ParsedRequest, port: u64, method: str, session: bool, print_info: bool) -> str {
+    let call = if session { "s" } else { "requests" }
+    let out = "\nheaders = ${headers_repr(req.headers.clone())}\n"
+    if req.has_body {
+        out.push("data = ${py_repr(req.body.clone())}\n")
+        out.push("res = ${call}.${method}(f\"http://{HOST}:${port}\" + ${py_repr(req.path.clone())}, data=data, headers=headers)\n")
+    } else {
+        out.push("res = ${call}.${method}(f\"http://{HOST}:${port}\" + ${py_repr(req.path.clone())}, headers=headers)\n")
+    }
+    if print_info {
+        out.push("print(res.text)\nprint(res.status_code, res.headers)\n")
+    }
+    out
+}
+
+fn header_header(session: bool) -> str {
+    if session {
+        "import json\nimport os\nimport sys\n\nimport requests\n\nHOST = os.getenv('TARGET_IP')\nEXTRA = json.loads(os.getenv('TARGET_EXTRA', '[]'))\ns = requests.Session()\n"
+    } else {
+        "import json\nimport os\nimport sys\n\nimport requests\n\nHOST = os.getenv('TARGET_IP')\nEXTRA = json.loads(os.getenv('TARGET_EXTRA', '[]'))\n"
+    }
+}
+
+/// Convert a whole flow into a runnable Python `requests` script (one block per
+/// client request item).
+pub fn flow_to_python_requests(flow: Flow, tokenize: bool, session: bool) -> str fails { CoreError } {
+    let _ = tokenize
+    let script = header_header(session)
+    let port = flow.port_dst
+    for it in flow.items {
+        if it.direction == "c" && it.kind == "raw" {
+            let maybe = parse_http_request(it.data.view_of())
+            if maybe is .Some(req) {
+                let method = match valid_method(req.method.clone()) {
+                    .Some(m) => m,
+                    .None => fail core_error("invalid HTTP method: ${req.method}"),
+                }
+                script.push(request_script(req, port, method, session, true))
+            }
+        }
+    }
+    script
+}
+
+/// Convert one flow item into a Python `requests` snippet.
+pub fn item_to_python_request(flow: Flow, index: u64, tokenize: bool, session: bool) -> str fails { CoreError } {
+    let _ = tokenize
+    if index >= flow.items.len() { fail core_error("item index out of range") }
+    let it = flow.items[index]
+    let req = match parse_http_request(it.data.view_of()) {
+        .Some(r) => r,
+        .None => fail core_error("item is not an HTTP request"),
+    }
+    let method = match valid_method(req.method.clone()) {
+        .Some(m) => m,
+        .None => fail core_error("invalid HTTP method: ${req.method}"),
+    }
+    let script = header_header(session)
+    script.push(request_script(req, flow.port_dst, method, session, true))
+    script
+}
+
+/// Convert a TCP flow into a pwntools script replaying client writes and server
+/// response markers.
+pub fn flow_to_pwn(flow: Flow) -> str {
+    let script = "import json\nimport os\nimport sys\nfrom pwn import *\n\nHOST = os.getenv('TARGET_IP')\nEXTRA = json.loads(os.getenv('TARGET_EXTRA', '[]'))\n\nproc = remote(HOST, ${flow.port_dst})\n"
+    for it in flow.items {
+        if it.kind == "raw" {
+            if it.direction == "c" {
+                let data = it.data.view_of()
+                script.push("proc.write(b\"${escape_pwn_bytes(data)}\")\n")
+            } else {
+                let data = it.data.view_of()
+                let start = if data.len() > 10 { data.len() - 10 } else { 0 }
+                let tail = data[start..data.len()]
+                script.push("proc.recvuntil(b\"${escape_pwn_bytes(tail)}\")\n")
+            }
+        }
+    }
+    script
+}
+
+test "python repr escapes quotes and control characters" {
+    assert py_repr("a'b") == "'a\\'b'"
+    assert py_repr("x\ny") == "'x\\ny'"
+}
+
+test "pwn escaping of request bytes" {
+    let data: [u8] = ['A', 0u8, '"', 0x7fu8]
+    assert escape_pwn_bytes(data) == "A\\x00\\x22\\x7f"
+}

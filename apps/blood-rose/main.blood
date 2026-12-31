@@ -1,0 +1,102 @@
+namespace blood_rose
+
+@derive(cli.Command)
+priv struct Cli {
+    @cli.Command(positional: true, help: "PCAP files to ingest into the store (omit to serve the API)")
+    files: Vec<str>,
+    @cli.Command(short: "p", long: "port", default: "8080", value_name: "PORT", help: "HTTP listen port")
+    port: u16,
+    @cli.Command(long: "bind", default: "127.0.0.1", value_name: "ADDR", help: "Bind address: 127.0.0.1 or 0.0.0.0")
+    bind: str,
+    @cli.Command(long: "list", help: "Print the flows currently stored and exit")
+    list: bool,
+}
+
+/// A startup or runtime failure reported on stderr with exit code 2.
+priv struct Stop {
+    message: str,
+}
+
+priv fn out(s: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out("$s\n")
+}
+
+priv fn ingest_files(files: Vec<str>, cfg: rose_core.Config) -> u8 needs { std.sys.Host } fails { Stop } {
+    let store = rose_core.store_load(cfg.db_path.clone())
+    let total: u64 = 0
+    for file in files {
+        let added: u64 = try {
+            rose_core.ingest_capture(mut store, file, cfg.flag_regex, cfg.max_item_bytes)?
+        } catch {
+            rose_core.CoreError { message } => fail Stop { message: message },
+        }
+        out("ingested ${file}: ${added} flow(s)")
+        total += added
+    }
+    try {
+        rose_core.store_save(store)?
+    } catch {
+        std.sys.IoError { .. } => fail Stop { message: "cannot write store ${cfg.db_path}" },
+    }
+    out("saved ${total} flow(s) to ${cfg.db_path}")
+    0
+}
+
+priv fn list_flows(cfg: rose_core.Config) -> u8 needs { std.sys.Host } {
+    let store = rose_core.store_load(cfg.db_path.clone())
+    let flows = store.data.flows.view_of()
+    out("${flows.len()} flow(s) in ${cfg.db_path}")
+    let i: u64 = 0
+    while i < flows.len() {
+        let f = flows[i]
+        let flags: str = if f.flags.len() > 0 { " flags=${f.flags[0]}" } else { "" }
+        out("${f.id}  ${f.ip_src}:${f.port_src} -> ${f.ip_dst}:${f.port_dst}  ${f.packets_count} pkt  ${f.pcap_name}${flags}")
+        i += 1
+    }
+    0
+}
+
+priv fn bind_addr(bind: str) -> u32 {
+    if bind == "0.0.0.0" || bind == "*" || bind == "any" { http.ANY_ADDR } else { http.LOOPBACK }
+}
+
+priv fn run(args: Cli) -> u8 needs { std.sys.Host } fails { Stop } {
+    let cfg = rose_core.load_config()
+    if args.files.len() > 0 {
+        return ingest_files(args.files.clone(), cfg)?
+    }
+    if args.list {
+        return list_flows(cfg)
+    }
+    let store = rose_core.store_load(cfg.db_path.clone())
+    let shared = std.sync.Shared.new_mutex<rose_core.Store>(store)
+    let addr = bind_addr(args.bind.clone())
+    out("blood-rose ${LOTUS_VERSION} serving on http://${args.bind}:${args.port} (store: ${cfg.db_path}, ${cfg.services.len()} services)")
+    try {
+        provide { Rose.App(shared, cfg.clone()) } {
+            http.serve_with(args.port, http.ServeOptions { addr: addr }, |_ms: u64| -> http.TickAction {
+                http.TickAction.Continue
+            })?
+        }
+    } catch {
+        std.sys.IoError { .. } => fail Stop { message: "cannot listen on ${args.bind}:${args.port}" },
+        _ => fail Stop { message: "HTTP route table conflict" },
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args: Cli = try {
+        cli.try_parse_env_as<Cli>("blood-rose", LOTUS_VERSION)?
+    } catch {
+        u => return cli.report(u),
+    }
+    try {
+        run(args)?
+    } catch {
+        Stop { message } => {
+            std.sys.Stdio.eprintln("blood-rose: ${message}")
+            2
+        },
+    }
+}

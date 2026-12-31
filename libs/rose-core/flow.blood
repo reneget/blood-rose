@@ -1,0 +1,462 @@
+namespace rose_core
+
+/// One out-of-order TCP segment waiting for the gap to fill.
+struct Seg {
+    seq: u32,
+    time_us: i64,
+    data: Vec<u8>,
+}
+
+/// Reassembly cursor for one direction of a TCP stream.
+struct DirState {
+    has: bool,
+    next: i64,
+    pend: Vec<Seg>,
+}
+
+/// A packet tagged with its canonical bidirectional flow key and capture order.
+struct KeyedPacket {
+    key: str,
+    order: u64,
+    pkt: Packet,
+}
+
+fn fnv1a(s: str) -> u64 {
+    let bytes = std.bytes.of_str(s)
+    let d = bytes.view_of()
+    let h: u64 = 14695981039346656037
+    let i = 0
+    while i < d.len() {
+        h = (h ^ d[i].to_u64()).wrapping_mul(1099511628211)
+        i += 1
+    }
+    h
+}
+
+/// Deterministic UUID-shaped identifier from a seed and index.
+pub fn make_id(seed: u64, index: u64) -> str {
+    let h0 = (seed ^ (index.wrapping_mul(0x9e3779b97f4a7c15))).wrapping_mul(0xbf58476d1ce4e5b9)
+    let h1 = (h0 ^ (h0 >> 30)).wrapping_mul(0x94d049bb133111eb)
+    let mix = h1 ^ (h1 >> 31)
+    let bs: [u8; 16] = [
+        (mix >> 56).to_u8(),
+        (mix >> 48).to_u8(),
+        (mix >> 40).to_u8(),
+        (mix >> 32).to_u8(),
+        (mix >> 24).to_u8(),
+        (mix >> 16).to_u8(),
+        ((mix >> 8).to_u8() & 0x0f) | 0x40,
+        (mix & 0xff).to_u8(),
+        ((index >> 56).to_u8() & 0x3f) | 0x80,
+        (index >> 48).to_u8(),
+        (index >> 40).to_u8(),
+        (index >> 32).to_u8(),
+        (index >> 24).to_u8(),
+        (index >> 16).to_u8(),
+        (index >> 8).to_u8(),
+        (index & 0xff).to_u8(),
+    ]
+    let h = std.enc.hex_str(bs)
+    let p0 = h[0..8]
+    let p1 = h[8..12]
+    let p2 = h[12..16]
+    let p3 = h[16..20]
+    let p4 = h[20..32]
+    "${p0}-${p1}-${p2}-${p3}-${p4}"
+}
+
+fn canonical_key(pkt: Packet) -> str {
+    let a = "${pkt.ip_src}:${pkt.port_src}"
+    let b = "${pkt.ip_dst}:${pkt.port_dst}"
+    let ord = a.cmp(b)
+    if ord == std.Ordering.Greater {
+        "${pkt.transport}:${b}|${a}"
+    } else {
+        "${pkt.transport}:${a}|${b}"
+    }
+}
+
+fn tcp_dir_accept(
+    mut st: DirState,
+    mut items: Vec<FlowItem>,
+    dir: str,
+    pkt: Packet,
+    max_item: u64,
+) -> u64 fails { std.NotFound } {
+    let payload = pkt.payload.view_of()
+    let plen = payload.len()
+    if plen == 0 { return 0 }
+    let seq = pkt.seq.to_i64()
+    let end = seq + plen.to_i64()
+    let added: u64 = 0
+    if !st.has {
+        st.has = true
+        st.next = end
+        let take = std.num.min(plen, max_item)
+        items.push(FlowItem {
+            kind: "raw",
+            direction: dir.clone(),
+            time_us: pkt.time_us,
+            data: slice_copy(payload, 0, take),
+        })
+        added = take
+    } else if seq < st.next {
+        let skip = (st.next - seq).to_u64()
+        if skip < plen {
+            let want = plen - skip
+            let take = std.num.min(want, max_item)
+            items.push(FlowItem {
+                kind: "raw",
+                direction: dir.clone(),
+                time_us: pkt.time_us,
+                data: slice_copy(payload, skip, skip + take),
+            })
+            st.next = seq + (skip + take).to_i64()
+            added = take
+        }
+    } else if seq == st.next {
+        let take = std.num.min(plen, max_item)
+        items.push(FlowItem {
+            kind: "raw",
+            direction: dir.clone(),
+            time_us: pkt.time_us,
+            data: slice_copy(payload, 0, take),
+        })
+        st.next = seq + take.to_i64()
+        added = take
+    } else {
+        // future segment: hold it until the gap is filled
+        st.pend.push(Seg { seq: pkt.seq, time_us: pkt.time_us, data: slice_copy(payload, 0, plen) })
+    }
+
+    // drain buffered segments that are now contiguous or overlapping
+    let progress = true
+    while progress {
+        progress = false
+        let chosen: u64 = std.u64.MAX
+        let best: i64 = 0
+        let i = 0
+        while i < st.pend.len() {
+            let s = st.pend[i].seq.to_i64()
+            if s <= st.next && (chosen == std.u64.MAX || s < best) {
+                chosen = i
+                best = s
+            }
+            i += 1
+        }
+        if chosen != std.u64.MAX {
+            let seg = st.pend.swap_remove(chosen)?
+            let sd = seg.data.view_of()
+            let s = seg.seq.to_i64()
+            let e = s + sd.len().to_i64()
+            if e > st.next {
+                let skip_u = if st.next > s { (st.next - s).to_u64() } else { 0 }
+                let want = sd.len() - skip_u
+                let take = std.num.min(want, max_item)
+                items.push(FlowItem {
+                    kind: "raw",
+                    direction: dir.clone(),
+                    time_us: seg.time_us,
+                    data: slice_copy(sd, skip_u, skip_u + take),
+                })
+                st.next = s + (skip_u + take).to_i64()
+                added += take
+            }
+            progress = true
+        }
+    }
+    added
+}
+
+fn is_http_request(data: [u8]) -> bool {
+    let d = data
+    let n = d.len()
+    if n < 14 { return false }
+    let prefixes = ["GET ", "POST ", "PUT ", "DELETE ", "HEAD ", "OPTIONS ", "PATCH ", "CONNECT ", "TRACE "]
+    let mut_ok = false
+    for p in prefixes {
+        let pb = std.bytes.of_str(p)
+        let pv = pb.view_of()
+        if n >= pv.len() + 9 {
+            let same = true
+            let i = 0
+            while i < pv.len() {
+                if d[i] != pv[i] { same = false }
+                i += 1
+            }
+            if same && contains_bytes(d, pv.len(), "HTTP/1.") {
+                mut_ok = true
+            }
+        }
+    }
+    mut_ok
+}
+
+fn is_http_response(data: [u8]) -> bool {
+    let d = data
+    if d.len() < 12 { return false }
+    let prefix = std.bytes.of_str("HTTP/1.")
+    let pv = prefix.view_of()
+    let same = true
+    let i = 0
+    while i < pv.len() {
+        if d[i] != pv[i] { same = false }
+        i += 1
+    }
+    same
+}
+
+fn contains_bytes(d: [u8], from: u64, needle: str) -> bool {
+    let nb = std.bytes.of_str(needle)
+    let nv = nb.view_of()
+    if nv.len() == 0 || from + nv.len() > d.len() { return false }
+    let i = from
+    while i + nv.len() <= d.len() {
+        let same = true
+        let j = 0
+        while j < nv.len() {
+            if d[i + j] != nv[j] { same = false }
+            j += 1
+        }
+        if same { return true }
+        i += 1
+    }
+    false
+}
+
+fn add_tag(mut tags: Vec<str>, tag: str) {
+    let exists = false
+    for t in tags {
+        if t == tag { exists = true }
+    }
+    if !exists { tags.push(tag.clone()) }
+}
+
+fn add_unique(mut xs: Vec<str>, x: str) {
+    let exists = false
+    for e in xs {
+        if e == x { exists = true }
+    }
+    if !exists { xs.push(x.clone()) }
+}
+
+/// Scan one payload with the compiled flag regex; returns the number of matches
+/// in this item and appends new flags to `flags`.
+fn scan_flag_bytes(data: [u8], m: regex.Matcher, mut flags: Vec<str>) -> u64 {
+    let count: u64 = 0
+    let pos: u64 = 0
+    let n = data.len()
+    let mut_run = true
+    while mut_run && pos <= n {
+        let found = m.find_bytes_at(data, pos)
+        if found is .Some(sp) {
+            if sp.hi > sp.lo {
+                let flag_bytes = slice_copy(data, sp.lo, sp.hi)
+                let txt = std.text.from_utf8_lossy(flag_bytes)
+                if txt.len() > 0 {
+                    add_unique(mut flags, txt)
+                    count += 1
+                }
+                pos = sp.hi
+            } else {
+                pos = sp.lo + 1
+            }
+        } else {
+            mut_run = false
+        }
+    }
+    count
+}
+
+/// Detect HTTP traffic, run the flag regex over raw items and classify flags.
+pub fn enrich_flow(mut flow: Flow, flag_regex: str) {
+    // HTTP detection: request in client direction or response in server direction
+    let mut_http = false
+    for it in flow.items {
+        if it.kind == "raw" {
+            let d = it.data.view_of()
+            if it.direction == "c" {
+                if is_http_request(d) { mut_http = true }
+            } else {
+                if is_http_response(d) { mut_http = true }
+            }
+        }
+    }
+    if mut_http {
+        add_tag(mut flow.tags, "http")
+    }
+    if flag_regex.len() == 0 { return }
+    let matcher: Option<regex.Matcher> = try {
+        let m = regex.Matcher.compile(flag_regex, regex.CompileOptions {})?
+        .Some(m)
+    } catch {
+        regex.Refused { .. } => .None,
+    }
+    let .Some(m) = matcher else { return }
+    let flags_in: u64 = 0
+    let flags_out: u64 = 0
+    for it in flow.items {
+        if it.kind != "raw" { continue }
+        let before = flow.flags.len()
+        let matches = scan_flag_bytes(it.data.view_of(), m, mut flow.flags)
+        if matches > 0 {
+            let _ = before
+            if it.direction == "c" {
+                add_tag(mut flow.tags, "flag-in")
+                if matches > flags_in { flags_in = matches }
+            } else {
+                add_tag(mut flow.tags, "flag-out")
+                if matches > flags_out { flags_out = matches }
+            }
+        }
+    }
+    flow.flags_in = flags_in
+    flow.flags_out = flags_out
+}
+
+fn assemble_one(
+    pkts: [KeyedPacket],
+    from: u64,
+    to: u64,
+    pcap_id: str,
+    pcap_name: str,
+    flow_index: u64,
+    max_item: u64,
+) -> Flow {
+    let first = pkts[from].pkt
+    let ip_a = first.ip_src.clone()
+    let ip_b = first.ip_dst.clone()
+    let port_a = first.port_src
+    let port_b = first.port_dst
+    let transport = first.transport.clone()
+    let items = Vec.new<FlowItem>()
+    let st_c = DirState { has: false, next: 0, pend: Vec.new<Seg>() }
+    let st_s = DirState { has: false, next: 0, pend: Vec.new<Seg>() }
+    let start_us = first.time_us
+    let end_us = first.time_us
+    let packets_count: u64 = 0
+    let packets_size: u64 = 0
+
+    let i = from
+    while i < to {
+        let pkt = pkts[i].pkt
+        if pkt.time_us < start_us { start_us = pkt.time_us }
+        if pkt.time_us > end_us { end_us = pkt.time_us }
+        packets_count += 1
+        let is_client = pkt.ip_src == ip_a && pkt.port_src == port_a
+        let dir = if is_client { "c" } else { "s" }
+        let payload = pkt.payload.view_of()
+        if transport == "tcp" {
+            let added = if is_client {
+                tcp_dir_accept(mut st_c, mut items, "c", pkt, max_item) ?? 0
+            } else {
+                tcp_dir_accept(mut st_s, mut items, "s", pkt, max_item) ?? 0
+            }
+            packets_size += added
+            let _ = payload
+        } else {
+            if payload.len() > 0 {
+                let take = std.num.min(payload.len(), max_item)
+                items.push(FlowItem {
+                    kind: "raw",
+                    direction: dir.clone(),
+                    time_us: pkt.time_us,
+                    data: slice_copy(payload, 0, take),
+                })
+                packets_size += take
+            }
+        }
+        i += 1
+    }
+
+    let tags = Vec.new<str>()
+    tags.push(transport.clone())
+    let seed = fnv1a(pcap_id)
+    Flow {
+        id: make_id(seed, flow_index),
+        port_src: port_a,
+        port_dst: port_b,
+        ip_src: ip_a,
+        ip_dst: ip_b,
+        time_us: start_us,
+        duration_us: end_us - start_us,
+        pcap_id: pcap_id.clone(),
+        pcap_name: pcap_name.clone(),
+        tags: tags,
+        flags: Vec.new<str>(),
+        flagids: Vec.new<str>(),
+        fingerprints: Vec.new<u64>(),
+        packets_count: packets_count,
+        packets_size: packets_size,
+        flags_in: 0,
+        flags_out: 0,
+        items: items,
+    }
+}
+
+/// Decode packets from a capture, reassemble bidirectional TCP and UDP flows,
+/// then apply HTTP tagging and flag scanning.
+pub fn assemble_capture(
+    capture: CaptureFile,
+    pcap_id: str,
+    pcap_name: str,
+    flag_regex: str,
+    max_item: u64,
+) -> Vec<Flow> {
+    let keyed = Vec.new<KeyedPacket>()
+    let order: u64 = 0
+    for raw in capture.packets {
+        let maybe = decode_packet(raw)
+        if maybe is .Some(pkt) {
+            keyed.push(KeyedPacket { key: canonical_key(pkt), order: order, pkt: pkt })
+            order += 1
+        }
+    }
+    keyed.sort_by { a, b =>
+        let c = a.key.cmp(b.key)
+        if c == std.Ordering.Equal { a.order.cmp(b.order) } else { c }
+    }
+    let flows = Vec.new<Flow>()
+    let kp = keyed.view_of()
+    let i: u64 = 0
+    while i < kp.len() {
+        let j = i + 1
+        while j < kp.len() && kp[j].key == kp[i].key {
+            j += 1
+        }
+        let flow = assemble_one(kp, i, j, pcap_id, pcap_name, flows.len(), max_item)
+        if flow.items.len() > 0 {
+            enrich_flow(mut flow, flag_regex)
+            flows.push(move flow)
+        }
+        i = j
+    }
+    flows
+}
+
+test "decode ethernet ipv4 tcp and build one flow" {
+    // Ethernet + IPv4 + TCP SYN with one byte of payload "A"
+    let bytes: [u8] = [
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0x08u8, 0x00u8,
+        0x45u8, 0x00u8, 0x00u8, 0x29u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x40u8, 0x06u8, 0x00u8, 0x00u8,
+        10u8, 0u8, 0u8, 1u8, 10u8, 0u8, 0u8, 2u8,
+        0x04u8, 0xd2u8, 0x13u8, 0x88u8, 0x00u8, 0x00u8, 0x00u8, 1u8, 0x00u8, 0x00u8, 0x00u8, 0x02u8,
+        0x50u8, 0x18u8, 0x10u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        'A',
+    ]
+    let pkts = Vec.new<RawPacket>()
+    pkts.push(RawPacket { time_us: 1000, linktype: 1, data: Vec.filled<u8>(0, 0) })
+    // build a Vec<u8> from the array
+    let data = Vec.new<u8>()
+    for b in bytes { data.push(b) }
+    pkts.clear()
+    pkts.push(RawPacket { time_us: 1000, linktype: 1, data: data })
+    let cap = CaptureFile { path: "x.pcap", format: "pcap", linktype: 1, packets: pkts }
+    let flows = assemble_capture(cap, "pcap-1", "x.pcap", "", 1048576)
+    assert flows.len() == 1
+    let f = flows[0]
+    assert f.port_src == 1234 && f.port_dst == 5000
+    assert f.ip_src == "10.0.0.1" && f.ip_dst == "10.0.0.2"
+    assert f.items.len() == 1
+    assert f.tags.contains("tcp")
+}

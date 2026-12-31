@@ -1,0 +1,230 @@
+namespace rose_core
+
+fn be16(d: [u8], off: u64) -> u16 {
+    (d[off].to_u16() << 8) | d[off + 1].to_u16()
+}
+
+fn le16(d: [u8], off: u64) -> u16 {
+    d[off].to_u16() | (d[off + 1].to_u16() << 8)
+}
+
+fn be32(d: [u8], off: u64) -> u32 {
+    (d[off].to_u32() << 24)
+        | (d[off + 1].to_u32() << 16)
+        | (d[off + 2].to_u32() << 8)
+        | d[off + 3].to_u32()
+}
+
+fn le32(d: [u8], off: u64) -> u32 {
+    d[off].to_u32()
+        | (d[off + 1].to_u32() << 8)
+        | (d[off + 2].to_u32() << 16)
+        | (d[off + 3].to_u32() << 24)
+}
+
+fn slice_copy(d: [u8], from: u64, to: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(to - from)
+    let i = from
+    while i < to {
+        out.push(d[i])
+        i += 1
+    }
+    out
+}
+
+fn ipv4_str(d: [u8], off: u64) -> str {
+    let a = d[off]
+    let b = d[off + 1]
+    let c = d[off + 2]
+    let e = d[off + 3]
+    "${a}.${b}.${c}.${e}"
+}
+
+fn hex16(v: u16) -> str {
+    let b0 = (v >> 8).to_u8()
+    let b1 = (v & 0xff).to_u8()
+    let bs: [u8; 2] = [b0, b1]
+    std.enc.hex_str(bs)
+}
+
+fn ipv6_str(d: [u8], off: u64) -> str {
+    let g0 = be16(d, off)
+    let g1 = be16(d, off + 2)
+    let g2 = be16(d, off + 4)
+    let g3 = be16(d, off + 6)
+    let g4 = be16(d, off + 8)
+    let g5 = be16(d, off + 10)
+    let g6 = be16(d, off + 12)
+    let g7 = be16(d, off + 14)
+    "${hex16(g0)}:${hex16(g1)}:${hex16(g2)}:${hex16(g3)}:${hex16(g4)}:${hex16(g5)}:${hex16(g6)}:${hex16(g7)}"
+}
+
+fn split_transport(
+    time_us: i64,
+    src: str,
+    dst: str,
+    proto: u8,
+    d: [u8],
+    l4off: u64,
+    end: u64,
+) -> Option<Packet> {
+    if proto == 6u8 {
+        if l4off + 20 > end { return .None }
+        let sport = be16(d, l4off).to_u64()
+        let dport = be16(d, l4off + 2).to_u64()
+        let seq = be32(d, l4off + 4)
+        let doff = (d[l4off + 12] >> 4).to_u64() * 4
+        if doff < 20 || l4off + doff > end { return .None }
+        let flags = d[l4off + 13]
+        let payload = slice_copy(d, l4off + doff, end)
+        return .Some(Packet {
+            time_us: time_us,
+            ip_src: src.clone(),
+            ip_dst: dst.clone(),
+            port_src: sport,
+            port_dst: dport,
+            transport: "tcp",
+            payload: payload,
+            seq: seq,
+            flags: flags,
+        })
+    }
+    if proto == 17u8 {
+        if l4off + 8 > end { return .None }
+        let sport = be16(d, l4off).to_u64()
+        let dport = be16(d, l4off + 2).to_u64()
+        let ulen = be16(d, l4off + 4).to_u64()
+        let uend = if ulen >= 8 { std.num.min(end, l4off + ulen) } else { end }
+        let payload = slice_copy(d, l4off + 8, uend)
+        return .Some(Packet {
+            time_us: time_us,
+            ip_src: src.clone(),
+            ip_dst: dst.clone(),
+            port_src: sport,
+            port_dst: dport,
+            transport: "udp",
+            payload: payload,
+            seq: 0,
+            flags: 0,
+        })
+    }
+    .None
+}
+
+fn decode_ipv4(time_us: i64, d: [u8], off: u64, n: u64) -> Option<Packet> {
+    if off + 20 > n { return .None }
+    let vihl = d[off]
+    if (vihl >> 4) != 4u8 { return .None }
+    let ihl = (vihl & 0x0f).to_u64() * 4
+    if ihl < 20 || off + ihl > n { return .None }
+    let total = be16(d, off + 2).to_u64()
+    let frag = be16(d, off + 6)
+    // non-first fragments carry no transport header
+    if (frag & 0x1fff) != 0 { return .None }
+    let proto = d[off + 9]
+    let end = if total >= ihl { std.num.min(n, off + total) } else { n }
+    let src = ipv4_str(d, off + 12)
+    let dst = ipv4_str(d, off + 16)
+    split_transport(time_us, src, dst, proto, d, off + ihl, end)
+}
+
+fn decode_ipv6(time_us: i64, d: [u8], off: u64, n: u64) -> Option<Packet> {
+    if off + 40 > n { return .None }
+    let plen = be16(d, off + 4).to_u64()
+    let mut_next = d[off + 6]
+    let src = ipv6_str(d, off + 8)
+    let dst = ipv6_str(d, off + 24)
+    let end = if plen > 0 { std.num.min(n, off + 40 + plen) } else { n }
+    let l4 = off + 40
+    // skip common IPv6 extension headers
+    while mut_next == 0u8 || mut_next == 43u8 || mut_next == 60u8 {
+        if l4 + 2 > end { return .None }
+        let hlen = (d[l4 + 1].to_u64() + 1) * 8
+        if l4 + hlen > end { return .None }
+        mut_next = d[l4]
+        // note: extension header parsing above is intentionally shallow
+        return decode_ipv6_ext(time_us, src, dst, mut_next, d, l4 + hlen, end)
+    }
+    if mut_next == 44u8 {
+        // fragment header: only first fragments continue
+        if l4 + 8 > end { return .None }
+        let frag = be16(d, l4 + 2)
+        if (frag & 0xfff8) != 0 { return .None }
+        return split_transport(time_us, src, dst, d[l4], d, l4 + 8, end)
+    }
+    split_transport(time_us, src, dst, mut_next, d, l4, end)
+}
+
+fn decode_ipv6_ext(time_us: i64, src: str, dst: str, next: u8, d: [u8], l4: u64, end: u64) -> Option<Packet> {
+    if next == 44u8 {
+        if l4 + 8 > end { return .None }
+        let frag = be16(d, l4 + 2)
+        if (frag & 0xfff8) != 0 { return .None }
+        return split_transport(time_us, src, dst, d[l4], d, l4 + 8, end)
+    }
+    split_transport(time_us, src, dst, next, d, l4, end)
+}
+
+/// Decode the link layer, IP header and transport header of one captured packet.
+/// Returns `.None` for ARP, non-IP, fragments after the first, or truncated packets.
+pub fn decode_packet(raw: RawPacket) -> Option<Packet> {
+    let d = raw.data.view_of()
+    let n = d.len()
+    if n == 0 { return .None }
+    if raw.linktype == 1u32 {
+        // Ethernet II
+        if n < 14 { return .None }
+        let et0 = be16(d, 12)
+        let off0: u64 = 14
+        return decode_ethertype(raw.time_us, et0, d, off0, n)
+    }
+    if raw.linktype == 113u32 {
+        // Linux cooked capture v1
+        if n < 16 { return .None }
+        let et = be16(d, 14)
+        return decode_ethertype(raw.time_us, et, d, 16, n)
+    }
+    if raw.linktype == 276u32 {
+        // Linux cooked capture v2
+        if n < 20 { return .None }
+        let et = be16(d, 0)
+        return decode_ethertype(raw.time_us, et, d, 20, n)
+    }
+    if raw.linktype == 0u32 || raw.linktype == 108u32 {
+        // BSD loopback / NULL: 4-byte address family
+        if n < 4 { return .None }
+        let fam_l = le32(d, 0)
+        let fam_b = be32(d, 0)
+        if fam_l == 2u32 || fam_b == 2u32 {
+            return decode_ipv4(raw.time_us, d, 4, n)
+        }
+        if fam_l == 24u32 || fam_l == 28u32 || fam_l == 30u32 || fam_b == 24u32 || fam_b == 28u32 || fam_b == 30u32 {
+            return decode_ipv6(raw.time_us, d, 4, n)
+        }
+        return .None
+    }
+    if raw.linktype == 101u32 || raw.linktype == 12u32 {
+        // Raw IP: version nibble
+        let v = d[0] >> 4
+        if v == 4u8 { return decode_ipv4(raw.time_us, d, 0, n) }
+        if v == 6u8 { return decode_ipv6(raw.time_us, d, 0, n) }
+        return .None
+    }
+    .None
+}
+
+fn decode_ethertype(time_us: i64, et0: u16, d: [u8], off0: u64, n: u64) -> Option<Packet> {
+    let et = et0
+    let off = off0
+    if et == 0x8100u16 || et == 0x88a8u16 || et == 0x9100u16 {
+        if off + 4 > n { return .None }
+        return decode_ethertype(time_us, be16(d, off + 2), d, off + 4, n)
+    }
+    if et == 0x0800u16 {
+        return decode_ipv4(time_us, d, off, n)
+    }
+    if et == 0x86ddu16 {
+        return decode_ipv6(time_us, d, off, n)
+    }
+    .None
+}

@@ -1,0 +1,83 @@
+namespace rose_core
+
+/// A single error type for the core library. The message is shown to the
+/// operator (CLI/API), so it says what failed and what to check.
+@derive(Eq, Show)
+pub struct CoreError {
+    pub message: str,
+}
+
+pub fn core_error(message: str) -> CoreError {
+    CoreError { message: message.clone() }
+}
+
+/// One captured payload chunk belonging to a flow. `raw` items hold the
+/// reassembled bytes; `http` items hold the decoded, human-readable view.
+pub struct FlowItem {
+    pub kind: str,
+    pub direction: str,
+    pub time_us: i64,
+    pub data: Vec<u8>,
+}
+
+/// A decoded packet handed from the capture reader to the flow assembler.
+pub struct Packet {
+    pub time_us: i64,
+    pub ip_src: str,
+    pub ip_dst: str,
+    pub port_src: u64,
+    pub port_dst: u64,
+    pub transport: str,
+    pub payload: Vec<u8>,
+    pub seq: u32,
+    pub flags: u8,
+}
+
+/// TCP flag bits as they appear on the wire.
+pub const TCP_FIN: u8 = 0x01
+pub const TCP_SYN: u8 = 0x02
+pub const TCP_RST: u8 = 0x04
+pub const TCP_PSH: u8 = 0x08
+pub const TCP_ACK: u8 = 0x10
+
+/// One assembled bidirectional flow.
+pub struct Flow {
+    pub id: str,
+    pub port_src: u64,
+    pub port_dst: u64,
+    pub ip_src: str,
+    pub ip_dst: str,
+    pub time_us: i64,
+    pub duration_us: i64,
+    pub pcap_id: str,
+    pub pcap_name: str,
+    pub tags: Vec<str>,
+    pub flags: Vec<str>,
+    pub flagids: Vec<str>,
+    pub fingerprints: Vec<u64>,
+    pub packets_count: u64,
+    pub packets_size: u64,
+    pub flags_in: u64,
+    pub flags_out: u64,
+    pub items: Vec<FlowItem>,
+}
+
+/// A configured service endpoint (ip:port=name).
+pub struct Service {
+    pub ip: str,
+    pub port: u64,
+    pub name: str,
+}
+
+/// Runtime settings shared by ingest and the HTTP API.
+pub struct Config {
+    pub db_path: str,
+    pub traffic_dir: str,
+    pub dump_pcaps_dir: str,
+    pub flag_regex: str,
+    pub tick_length_ms: i64,
+    pub flag_lifetime: i64,
+    pub tick_start: str,
+    pub services: Vec<Service>,
+    pub max_item_bytes: u64,
+}

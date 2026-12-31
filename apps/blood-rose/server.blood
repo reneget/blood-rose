@@ -1,0 +1,714 @@
+namespace blood_rose
+
+/// Version reported by `/version` and `/health`, matching Lotus' API version.
+pub const LOTUS_VERSION: str = "2.0.0"
+
+priv const ROUTE_INDEX: u32 = 0
+priv const ROUTE_VERSION: u32 = 1
+priv const ROUTE_HEALTH: u32 = 2
+priv const ROUTE_TICK_INFO: u32 = 3
+priv const ROUTE_OVERVIEW: u32 = 4
+priv const ROUTE_FLAGS: u32 = 5
+priv const ROUTE_QUERY: u32 = 6
+priv const ROUTE_STATS: u32 = 7
+priv const ROUTE_UNDER_ATTACK: u32 = 8
+priv const ROUTE_TAGS: u32 = 9
+priv const ROUTE_STAR: u32 = 10
+priv const ROUTE_SERVICES: u32 = 11
+priv const ROUTE_FLAG_REGEX: u32 = 12
+priv const ROUTE_FLOW_DETAIL: u32 = 13
+priv const ROUTE_SINGLE_PY: u32 = 14
+priv const ROUTE_PY_FLOW: u32 = 15
+priv const ROUTE_PWN: u32 = 16
+priv const ROUTE_DOWNLOAD: u32 = 17
+priv const ROUTE_UI: u32 = 18
+priv const ROUTE_DOWNLOAD_BARE: u32 = 19
+priv const ROUTE_UI_SLASH: u32 = 20
+
+@derive(std.Json)
+pub struct ErrorOut {
+    pub error: str,
+}
+
+@derive(std.Json)
+pub struct IndexOut {
+    pub name: str,
+    pub version: str,
+    pub description: str,
+    pub endpoints: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct VersionOut {
+    pub name: str,
+    pub version: str,
+}
+
+@derive(std.Json)
+pub struct HealthOut {
+    pub status: str,
+    pub version: str,
+    pub database: str,
+}
+
+@derive(std.Json)
+pub struct TickInfoOut {
+    pub startDate: str,
+    pub tickLength: i64,
+    pub flagLifetime: i64,
+}
+
+@derive(std.Json)
+pub struct ServiceOut {
+    pub ip: str,
+    pub port: i64,
+    pub name: str,
+}
+
+@derive(std.Json)
+pub struct StarReq {
+    pub id: Option<str> = .None,
+    pub star: Option<bool> = .None,
+}
+
+priv fn json_error(status: u16, message: str) -> http.Response {
+    http.Response.json(status, ErrorOut { error: message.clone() })
+}
+
+priv fn text_error(prefix: str, title: str, detail: str) -> http.Response {
+    http.Response.text(200, "${prefix}${title}: ${detail}")
+}
+
+priv fn percent_decode(raw: str) -> str {
+    let out: str = ""
+    std.enc.push_percent_decode_form_lossy(mut out, raw)
+    out
+}
+
+priv fn query_pairs(raw: [u8]) -> Vec<(str, str)> {
+    let out = Vec.new<(str, str)>()
+    let text = std.text.from_utf8_lossy(raw)
+    if text.len() == 0 { return out }
+    for part in text.split("&") {
+        if part.len() == 0 { continue }
+        match rose_core.split_once_opt(part.clone(), "=") {
+            .Some(pair) => out.push((percent_decode(pair.0.clone()), percent_decode(pair.1.clone()))),
+            .None => out.push((percent_decode(part.clone()), "")),
+        }
+    }
+    out
+}
+
+priv fn query_get(pairs: Vec<(str, str)>, name: str) -> Option<str> {
+    for pair in pairs {
+        if pair.0 == name { return .Some(pair.1.clone()) }
+    }
+    .None
+}
+
+priv fn parse_u64_opt(s: str) -> Option<u64> {
+    let trimmed = s.trim()
+    if trimmed.len() == 0 { return .None }
+    try {
+        let n = std.text.parse_u64(trimmed)?
+        .Some(n)
+    } catch {
+        std.Malformed { .. } => Option<u64>.None,
+        std.Overflow { .. } => Option<u64>.None,
+    }
+}
+
+priv fn parse_i64_opt(s: str) -> Option<i64> {
+    let trimmed = s.trim()
+    if trimmed.len() == 0 { return .None }
+    try {
+        let n = std.text.parse_i64(trimmed)?
+        .Some(n)
+    } catch {
+        std.Malformed { .. } => Option<i64>.None,
+        std.Overflow { .. } => Option<i64>.None,
+    }
+}
+
+priv fn query_flag(pairs: Vec<(str, str)>, name: str, fallback: bool) -> bool {
+    match query_get(pairs, name) {
+        .Some(v) => {
+            let t = v.trim()
+            !(t.len() == 0 || t == "0" || t == "false" || t == "False" || t == "no")
+        },
+        .None => fallback,
+    }
+}
+
+priv fn is_hex_byte(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+priv fn valid_uuid(s: str) -> bool {
+    if s.len() != 36 { return false }
+    let owner = std.bytes.of_str(s)
+    let v = owner.view_of()
+    for i in 0..36 {
+        let b = v[i]
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != '-' { return false }
+        } else if !is_hex_byte(b) {
+            return false
+        }
+    }
+    true
+}
+
+/// Lexically normalise an absolute path (resolve `.` and `..`, collapse `//`).
+priv fn normalize_path(path: str) -> str {
+    let absolute = path.starts_with("/")
+    let stack = Vec.new<str>()
+    for seg in path.split("/") {
+        if seg.len() == 0 || seg == "." { continue }
+        if seg == ".." {
+            let _ = stack.try_pop()
+        } else {
+            stack.push(seg.clone())
+        }
+    }
+    let out: str = if absolute { "/" } else { "" }
+    let first = true
+    for seg in stack {
+        if !first { out.push("/") }
+        first = false
+        out.push(seg.clone())
+    }
+    out
+}
+
+priv fn path_under(file: str, dir: str) -> bool {
+    let d = normalize_path(dir)
+    let f = normalize_path(file)
+    if d.len() == 0 { return false }
+    if d == "/" { return f.starts_with("/") && f.len() > 1 }
+    f.starts_with("${d}/")
+}
+
+/// A snapshot clone of the in-memory store taken under the mutex.
+priv fn snapshot(shared: view std.sync.Shared<std.sync.Mutex<rose_core.Store>>) -> rose_core.Store {
+    std.sync.Shared.with_mutex<rose_core.Store, rose_core.Store>(shared, |mut st: rose_core.Store| -> rose_core.Store {
+        st.clone()
+    })
+}
+
+priv fn services_count(cfg: rose_core.Config) -> u64 {
+    let n: u64 = 0
+    for s in cfg.services {
+        if s.port != 0 { n += 1 }
+    }
+    n
+}
+
+priv fn services_out(cfg: rose_core.Config) -> Vec<ServiceOut> {
+    let out = Vec.new<ServiceOut>()
+    for s in cfg.services {
+        let port: i64 = if s.port == 0 { -1 } else { s.port.to_i64() }
+        out.push(ServiceOut { ip: s.ip.clone(), port: port, name: s.name.clone() })
+    }
+    out
+}
+
+priv fn handle_index() -> http.Response {
+    let endpoints = Vec.new<str>()
+    for e in [
+        "/health", "/overview", "/flags", "/query", "/stats", "/tags",
+        "/services", "/tick_info", "/under_attack", "/version", "/ui",
+    ] {
+        endpoints.push(e.clone())
+    }
+    http.Response.json(200, IndexOut {
+        name: "blood-rose",
+        version: LOTUS_VERSION.clone(),
+        description: "Attack-defence traffic analysis API",
+        endpoints: endpoints,
+    })
+}
+
+priv fn handle_stats(req: http.Request, shared: view std.sync.Shared<std.sync.Mutex<rose_core.Store>>, cfg: rose_core.Config) -> http.Response needs { std.sys.Clock } {
+    let pairs = query_pairs(req.query())
+    let service: Option<str> = match query_get(pairs.clone(), "service") {
+        .Some(v) => {
+            if v.len() > 0 { .Some(v) } else { Option<str>.None }
+        },
+        .None => Option<str>.None,
+    }
+    let tick_from: Option<i64> = match query_get(pairs.clone(), "tick_from") {
+        .Some(v) => match parse_i64_opt(v.clone()) {
+            .Some(n) => .Some(n),
+            .None => return json_error(400, "invalid literal for int() with base 10: '${v}'"),
+        },
+        .None => .None,
+    }
+    let tick_to: Option<i64> = match query_get(pairs.clone(), "tick_to") {
+        .Some(v) => match parse_i64_opt(v.clone()) {
+            .Some(n) => .Some(n),
+            .None => return json_error(400, "invalid literal for int() with base 10: '${v}'"),
+        },
+        .None => .None,
+    }
+    let now_us: i64 = std.time.wall_ns() / 1000
+    let store = snapshot(shared)
+    let stats = rose_core.stats_query(store, cfg, service, tick_from, tick_to, now_us)
+    http.Response.json(200, stats)
+}
+
+priv fn handle_query(req: http.Request, shared: view std.sync.Shared<std.sync.Mutex<rose_core.Store>>, cfg: rose_core.Config) -> http.Response {
+    let raw = std.bytes.to_str(req.body_bytes()) ?? ""
+    let trimmed = raw.trim()
+    if trimmed.len() == 0 || !trimmed.starts_with("{") {
+        return json_error(400, "Request body must be a JSON object")
+    }
+    let query: rose_core.FlowQueryReq = try {
+        std.json.decode<rose_core.FlowQueryReq>(trimmed.clone())?
+    } catch {
+        std.json.Bad { .. } => return json_error(400, "Request body must be a JSON object"),
+    }
+    let store = snapshot(shared)
+    let flows: Vec<rose_core.FlowOut> = try {
+        rose_core.flow_query(store, query, cfg.services.clone())?
+    } catch {
+        rose_core.CoreError { message } => return json_error(400, message),
+    }
+    http.Response.json(200, flows)
+}
+
+priv fn handle_flow_detail(req: http.Request, shared: view std.sync.Shared<std.sync.Mutex<rose_core.Store>>) -> http.Response {
+    let id = req.param(0) ?? ""
+    if !valid_uuid(id.clone()) {
+        return json_error(404, "Invalid flow id")
+    }
+    let store = snapshot(shared)
+    match rose_core.flow_detail(store, id) {
+        .Some(flow) => http.Response.json(200, flow),
+        .None => json_error(404, "Flow not found"),
+    }
+}
+
+priv fn handle_star(req: http.Request, shared: view std.sync.Shared<std.sync.Mutex<rose_core.Store>>) -> http.Response needs { std.sys.Fs } {
+    let raw = std.bytes.to_str(req.body_bytes()) ?? ""
+    let trimmed = raw.trim()
+    let body: StarReq = if trimmed.len() == 0 {
+        StarReq {}
+    } else if !trimmed.starts_with("{") {
+        return json_error(400, "Missing 'id'")
+    } else {
+        try {
+            std.json.decode<StarReq>(trimmed.clone())?
+        } catch {
+            std.json.Bad { .. } => return json_error(400, "Missing 'id'"),
+        }
+    }
+    let id: str = match body.id {
+        .Some(v) => v,
+        .None => return json_error(400, "Missing 'id'"),
+    }
+    if id.len() == 0 { return json_error(400, "Missing 'id'") }
+    if !valid_uuid(id.clone()) { return json_error(400, "Invalid 'id'") }
+    let apply = body.star ?? false
+    let saved = std.sync.Shared.with_mutex<rose_core.Store, bool>(shared, |mut st: rose_core.Store| -> bool {
+        let _ = rose_core.store_set_tag(mut st, id.clone(), "starred", apply)
+        try {
+            rose_core.store_save(st.clone())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+    })
+    let _ = saved
+    http.Response.text(200, "ok!")
+}
+
+priv fn handle_single_py(req: http.Request, shared: view std.sync.Shared<std.sync.Mutex<rose_core.Store>>) -> http.Response {
+    let prefix = "There was an error while converting the request:\n"
+    let pairs = query_pairs(req.query())
+    let id = query_get(pairs.clone(), "id") ?? ""
+    let index_text = query_get(pairs.clone(), "index") ?? ""
+    if id.len() == 0 { return text_error(prefix, "No flow id", "No flow id param") }
+    if index_text.len() == 0 { return text_error(prefix, "No index", "No item index param") }
+    if !valid_uuid(id.clone()) {
+        return text_error(prefix, "Invalid parameters", "Could not parse id/index")
+    }
+    let index: u64 = match parse_u64_opt(index_text.clone()) {
+        .Some(n) => n,
+        .None => return text_error(prefix, "Invalid parameters", "Could not parse id/index"),
+    }
+    let store = snapshot(shared)
+    let rec: Option<rose_core.FlowRec> = rose_core.store_find(store, id.clone())
+    if rec is .None {
+        return text_error(prefix, "Invalid flow", "Invalid flow id")
+    }
+    let flow = rose_core.rec_to_flow(rec ?? fail_flow_placeholder())
+    if index >= flow.items.len() {
+        return text_error(prefix, "Invalid index", "Index out of range")
+    }
+    let tokenize = query_flag(pairs.clone(), "tokenize", false)
+    let session = query_flag(pairs.clone(), "use_requests_session", false)
+    let converted: str = try {
+        rose_core.item_to_python_request(flow, index, tokenize, session)?
+    } catch {
+        rose_core.CoreError { message } => return text_error(prefix, "ConversionError", message),
+    }
+    http.Response.text(200, converted)
+}
+
+/// Unreachable placeholder that satisfies the type checker when an `Option` was
+/// already checked to be `Some`; never executed.
+priv fn fail_flow_placeholder() -> rose_core.FlowRec {
+    rose_core.FlowRec {
+        id: "",
+        port_src: 0,
+        port_dst: 0,
+        ip_src: "",
+        ip_dst: "",
+        time_us: 0,
+        duration_us: 0,
+        pcap_id: "",
+        pcap_name: "",
+        link_parent_id: "",
+        link_child_id: "",
+        fingerprints: Vec.new<u64>(),
+        packets_count: 0,
+        packets_size: 0,
+        flags_in: 0,
+        flags_out: 0,
+        tags: Vec.new<str>(),
+        flags: Vec.new<str>(),
+        flagids: Vec.new<str>(),
+        items: Vec.new<rose_core.ItemRec>(),
+    }
+}
+
+priv fn handle_py_flow(req: http.Request, shared: view std.sync.Shared<std.sync.Mutex<rose_core.Store>>) -> http.Response {
+    let prefix = "There was an error while converting the request:\n"
+    let id = req.param(0) ?? ""
+    if !valid_uuid(id.clone()) {
+        return text_error(prefix, "Invalid flow", "Invalid flow id")
+    }
+    let pairs = query_pairs(req.query())
+    let tokenize = query_flag(pairs.clone(), "tokenize", true)
+    let session = query_flag(pairs.clone(), "use_requests_session", true)
+    let store = snapshot(shared)
+    let rec: Option<rose_core.FlowRec> = rose_core.store_find(store, id.clone())
+    if rec is .None {
+        return text_error(prefix, "Invalid flow", "Invalid flow id")
+    }
+    let flow = rose_core.rec_to_flow(rec ?? fail_flow_placeholder())
+    let converted: str = try {
+        rose_core.flow_to_python_requests(flow, tokenize, session)?
+    } catch {
+        rose_core.CoreError { message } => return text_error(prefix, "ConversionError", message),
+    }
+    http.Response.text(200, converted)
+}
+
+priv fn handle_pwn(req: http.Request, shared: view std.sync.Shared<std.sync.Mutex<rose_core.Store>>) -> http.Response {
+    let prefix = "There was an error while converting the request:\n"
+    let id = req.param(0) ?? ""
+    if !valid_uuid(id.clone()) {
+        return text_error(prefix, "Invalid flow", "Invalid flow id")
+    }
+    let store = snapshot(shared)
+    let rec: Option<rose_core.FlowRec> = rose_core.store_find(store, id.clone())
+    if rec is .None {
+        return text_error(prefix, "Invalid flow", "Invalid flow id")
+    }
+    let flow = rose_core.rec_to_flow(rec ?? fail_flow_placeholder())
+    http.Response.text(200, rose_core.flow_to_pwn(flow))
+}
+
+priv fn handle_download(req: http.Request, cfg: rose_core.Config) -> http.Response needs { std.sys.Fs } {
+    let prefix = "There was an error while downloading the requested file:\n"
+    let pairs = query_pairs(req.query())
+    let file: str = match query_get(pairs, "file") {
+        .Some(v) => v,
+        .None => return text_error(prefix, "Invalid 'file'", "No 'file' given"),
+    }
+    let allowed = path_under(file.clone(), cfg.traffic_dir.clone()) || path_under(file.clone(), cfg.dump_pcaps_dir.clone())
+    if !allowed {
+        return text_error(prefix, "Invalid 'file'", "'file' was not in a subdirectory of traffic_dir or dump_pcaps_dir")
+    }
+    let exists = try { std.sys.Fs.exists(file.clone())? } catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return text_error(prefix, "Invalid 'file'", "'file' not found")
+    }
+    let data = try {
+        std.sys.Fs.read(file.clone())?
+    } catch {
+        std.sys.IoError { .. } => return text_error(prefix, "Invalid 'file'", "'file' not found"),
+    }
+    http.Response.bytes(200, data)
+}
+
+/// The Blood Rose HTTP application: Lotus-compatible JSON API plus the embedded UI.
+pub layer Rose.App(
+    move shared: std.sync.Shared<std.sync.Mutex<rose_core.Store>>,
+    cfg: rose_core.Config,
+): http.App needs { std.sys.Clock, std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/", ROUTE_INDEX)?
+        b.add(http.Method.Get, "/version", ROUTE_VERSION)?
+        b.add(http.Method.Get, "/health", ROUTE_HEALTH)?
+        b.add(http.Method.Get, "/tick_info", ROUTE_TICK_INFO)?
+        b.add(http.Method.Get, "/overview", ROUTE_OVERVIEW)?
+        b.add(http.Method.Get, "/flags", ROUTE_FLAGS)?
+        b.add(http.Method.Post, "/query", ROUTE_QUERY)?
+        b.add(http.Method.Get, "/stats", ROUTE_STATS)?
+        b.add(http.Method.Get, "/under_attack", ROUTE_UNDER_ATTACK)?
+        b.add(http.Method.Get, "/tags", ROUTE_TAGS)?
+        b.add(http.Method.Post, "/star", ROUTE_STAR)?
+        b.add(http.Method.Get, "/services", ROUTE_SERVICES)?
+        b.add(http.Method.Get, "/flag_regex", ROUTE_FLAG_REGEX)?
+        b.add(http.Method.Get, "/flow/{id}", ROUTE_FLOW_DETAIL)?
+        b.add(http.Method.Post, "/to_single_python_request", ROUTE_SINGLE_PY)?
+        b.add(http.Method.Get, "/to_python_request/{id}", ROUTE_PY_FLOW)?
+        b.add(http.Method.Get, "/to_pwn/{id}", ROUTE_PWN)?
+        b.add(http.Method.Get, "/download/", ROUTE_DOWNLOAD)?
+        b.add(http.Method.Get, "/download", ROUTE_DOWNLOAD_BARE)?
+        b.add(http.Method.Get, "/ui", ROUTE_UI)?
+        b.add(http.Method.Get, "/ui/", ROUTE_UI_SLASH)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) {
+            return res
+        }
+        let rid: u32 = req.route_id()
+        if rid == ROUTE_INDEX {
+            handle_index()
+        } else if rid == ROUTE_VERSION {
+            http.Response.json(200, VersionOut { name: "blood-rose", version: LOTUS_VERSION.clone() })
+        } else if rid == ROUTE_HEALTH {
+            http.Response.json(200, HealthOut {
+                status: "ok",
+                version: LOTUS_VERSION.clone(),
+                database: "reachable",
+            })
+        } else if rid == ROUTE_TICK_INFO {
+            http.Response.json(200, TickInfoOut {
+                startDate: cfg.tick_start.clone(),
+                tickLength: cfg.tick_length_ms,
+                flagLifetime: cfg.flag_lifetime,
+            })
+        } else if rid == ROUTE_OVERVIEW {
+            let store = snapshot(shared)
+            let out = rose_core.store_overview(store, services_count(cfg.clone()))
+            http.Response.json(200, out)
+        } else if rid == ROUTE_FLAGS {
+            let store = snapshot(shared)
+            http.Response.json(200, rose_core.flag_inventory(store))
+        } else if rid == ROUTE_QUERY {
+            handle_query(req, shared, cfg.clone())
+        } else if rid == ROUTE_STATS {
+            handle_stats(req, shared, cfg.clone())
+        } else if rid == ROUTE_UNDER_ATTACK {
+            http.Response.text(200, "{}").with_added_header("Content-Type", "application/json")
+        } else if rid == ROUTE_TAGS {
+            let store = snapshot(shared)
+            http.Response.json(200, store.data.tags)
+        } else if rid == ROUTE_STAR {
+            handle_star(req, shared)
+        } else if rid == ROUTE_SERVICES {
+            http.Response.json(200, services_out(cfg.clone()))
+        } else if rid == ROUTE_FLAG_REGEX {
+            http.Response.json(200, cfg.flag_regex.clone())
+        } else if rid == ROUTE_FLOW_DETAIL {
+            handle_flow_detail(req, shared)
+        } else if rid == ROUTE_SINGLE_PY {
+            handle_single_py(req, shared)
+        } else if rid == ROUTE_PY_FLOW {
+            handle_py_flow(req, shared)
+        } else if rid == ROUTE_PWN {
+            handle_pwn(req, shared)
+        } else if rid == ROUTE_DOWNLOAD || rid == ROUTE_DOWNLOAD_BARE {
+            handle_download(req, cfg.clone())
+        } else if rid == ROUTE_UI || rid == ROUTE_UI_SLASH {
+            http.Response.text(200, ui_html()).with_added_header("Content-Type", "text/html; charset=utf-8")
+        } else {
+            http.Response.status(404)
+        }
+    }
+}
+
+test "api helpers validate uuids and normalise paths" {
+    assert valid_uuid("00000000-0000-4000-8000-000000000001")
+    assert !valid_uuid("not-a-uuid")
+    assert normalize_path("/traffic/./a/../b.pcap") == "/traffic/b.pcap"
+    assert path_under("/traffic/sub/a.pcap", "/traffic")
+    assert !path_under("/traffic2/a.pcap", "/traffic")
+    assert !path_under("/traffic/../etc/passwd", "/traffic")
+    assert query_pairs(b"id=x&index=2&name=a+b%21")[2].1 == "a b!"
+    assert query_flag(query_pairs(b"tokenize=0"), "tokenize", true) == false
+    assert query_flag(query_pairs(b""), "tokenize", true) == true
+}
+
+priv fn test_cfg(dir: str) -> rose_core.Config {
+    let services = Vec.new<rose_core.Service>()
+    services.push(rose_core.Service { ip: "10.0.0.1", port: 80, name: "web" })
+    services.push(rose_core.Service { ip: "10.0.0.1", port: 0, name: "other" })
+    rose_core.Config {
+        db_path: "${dir}/store.json",
+        traffic_dir: "${dir}/traffic",
+        dump_pcaps_dir: "${dir}/dump",
+        flag_regex: r#"flag\{[^}]+\}"#,
+        tick_length_ms: 60000,
+        flag_lifetime: 600,
+        tick_start: "2018-06-27T13:00:00Z",
+        services: services,
+        max_item_bytes: 1048576,
+    }
+}
+
+priv fn test_store(cfg: rose_core.Config) -> rose_core.Store {
+    let store = rose_core.store_new(cfg.db_path.clone())
+    let req_owner = std.bytes.of_str("GET /flag HTTP/1.1\r\nHost: 10.0.0.1\r\n\r\n")
+    let data_b64 = std.enc.base64_str(req_owner.view_of(), std.enc.Base64.Standard)
+    let items = Vec.new<rose_core.ItemRec>()
+    items.push(rose_core.ItemRec {
+        kind: "http",
+        direction: "c",
+        time_us: 1530104400100000,
+        data_b64: data_b64,
+    })
+    let tags = Vec.new<str>()
+    tags.push("tcp")
+    tags.push("http")
+    let flags = Vec.new<str>()
+    flags.push("flag{demo_rose}")
+    store.data.flows.push(rose_core.FlowRec {
+        id: "11111111-2222-4333-8444-555555555555",
+        port_src: 44000,
+        port_dst: 80,
+        ip_src: "10.0.0.2",
+        ip_dst: "10.0.0.1",
+        time_us: 1530104400000000,
+        duration_us: 250000,
+        pcap_id: "pcap-1",
+        pcap_name: "demo.pcap",
+        link_parent_id: "",
+        link_child_id: "",
+        fingerprints: Vec.new<u64>(),
+        packets_count: 4,
+        packets_size: 512,
+        flags_in: 1,
+        flags_out: 0,
+        tags: tags,
+        flags: flags,
+        flagids: Vec.new<str>(),
+        items: items,
+    })
+    store
+}
+
+priv fn body_text(res: http.ClientResponse) -> str {
+    std.text.from_utf8_lossy(res.body.view_of())
+}
+
+test "http api serves the lotus surface over loopback and persists stars" {
+    provide { std.sys.Host } {
+    std.r#test.with_temp_dir("blood_rose_api") { dir =>
+        let cfg = test_cfg(dir.clone())
+        std.sys.Fs.make_dir_all(cfg.traffic_dir.clone())?
+        let sample = cfg.traffic_dir.clone()
+        sample.push("/sample.txt")
+        let bytes = Vec.new<u8>()
+        bytes.push_bytes(b"hello traffic")
+        std.sys.Fs.write(sample.clone(), bytes)?
+        let store = test_store(cfg.clone())
+        rose_core.store_save(store.clone())?
+        let shared = std.sync.Shared.new_mutex<rose_core.Store>(store)
+        provide { Rose.App(move shared, cfg.clone()), http.Call.Loopback } {
+            let health = http.Call.execute(http.ClientRequest.get("http://local.test/health"))?
+            assert health.status == 200
+            assert body_text(health.clone()).contains("\"status\":\"ok\"")
+
+            let version = http.Call.execute(http.ClientRequest.get("http://local.test/version"))?
+            assert body_text(version.clone()).contains("\"version\":\"2.0.0\"")
+
+            let index = http.Call.execute(http.ClientRequest.get("http://local.test/"))?
+            assert body_text(index.clone()).contains("\"name\":\"blood-rose\"")
+
+            let ui = http.Call.execute(http.ClientRequest.get("http://local.test/ui"))?
+            assert ui.status == 200
+            assert body_text(ui.clone()).contains("Blood Rose")
+
+            let tags = http.Call.execute(http.ClientRequest.get("http://local.test/tags"))?
+            assert body_text(tags.clone()).contains("\"http\"")
+
+            let services = http.Call.execute(http.ClientRequest.get("http://local.test/services"))?
+            let svc_text = body_text(services.clone())
+            assert svc_text.contains("\"name\":\"web\"")
+            assert svc_text.contains("\"port\":-1")
+
+            let tick = http.Call.execute(http.ClientRequest.get("http://local.test/tick_info"))?
+            assert body_text(tick.clone()).contains("\"tickLength\":60000")
+
+            let regex = http.Call.execute(http.ClientRequest.get("http://local.test/flag_regex"))?
+            assert body_text(regex.clone()).contains("flag")
+
+            let q = http.Call.execute(http.ClientRequest.post("http://local.test/query").with_json_body("{}"))?
+            assert q.status == 200
+            let q_text = body_text(q.clone())
+            assert q_text.contains("11111111-2222-4333-8444-555555555555")
+            assert q_text.contains("flag{demo_rose}")
+
+            let q_regex = http.Call.execute(http.ClientRequest.post("http://local.test/query").with_json_body("{\"regex_insensitive\":\"nomatch_xyz\"}"))?
+            assert body_text(q_regex.clone()).len() == 2
+
+            let q_bad = http.Call.execute(http.ClientRequest.post("http://local.test/query").with_json_body("[]"))?
+            assert q_bad.status == 400
+            assert body_text(q_bad.clone()).contains("Request body must be a JSON object")
+
+            let detail = http.Call.execute(http.ClientRequest.get("http://local.test/flow/11111111-2222-4333-8444-555555555555"))?
+            assert detail.status == 200
+            let d_text = body_text(detail.clone())
+            assert d_text.contains("\"items\"")
+            assert d_text.contains("\"kind\":\"http\"")
+
+            let bad_id = http.Call.execute(http.ClientRequest.get("http://local.test/flow/not-a-uuid"))?
+            assert bad_id.status == 404
+            assert body_text(bad_id.clone()).contains("Invalid flow id")
+
+            let missing = http.Call.execute(http.ClientRequest.get("http://local.test/flow/99999999-2222-4333-8444-555555555555"))?
+            assert missing.status == 404
+            assert body_text(missing.clone()).contains("Flow not found")
+
+            let star = http.Call.execute(http.ClientRequest.post("http://local.test/star").with_json_body("{\"id\":\"11111111-2222-4333-8444-555555555555\",\"star\":true}"))?
+            assert star.status == 200
+            assert body_text(star.clone()) == "ok!"
+            let reloaded = rose_core.store_load(cfg.db_path.clone())
+            let found = rose_core.store_find(reloaded, "11111111-2222-4333-8444-555555555555")
+            assert found is .Some
+            match found {
+                .Some(rec) => assert rec.tags.contains("starred"),
+                .None => assert false,
+            }
+
+            let star_bad = http.Call.execute(http.ClientRequest.post("http://local.test/star").with_json_body("{\"id\":\"nope\"}"))?
+            assert star_bad.status == 400
+            assert body_text(star_bad.clone()).contains("Invalid 'id'")
+
+            let single_res = http.Call.execute(http.ClientRequest.post("http://local.test/to_single_python_request?id=11111111-2222-4333-8444-555555555555&index=0&tokenize=0"))?
+            assert body_text(single_res.clone()).contains("import requests")
+
+            let py = http.Call.execute(http.ClientRequest.get("http://local.test/to_python_request/11111111-2222-4333-8444-555555555555"))?
+            assert body_text(py.clone()).contains("requests.")
+
+            let pwn = http.Call.execute(http.ClientRequest.get("http://local.test/to_pwn/11111111-2222-4333-8444-555555555555"))?
+            assert body_text(pwn.clone()).contains("from pwn import")
+
+            let dl = http.Call.execute(http.ClientRequest.get("http://local.test/download?file=${sample}"))?
+            assert dl.status == 200
+            assert body_text(dl.clone()) == "hello traffic"
+
+            let bad_dl = http.Call.execute(http.ClientRequest.get("http://local.test/download?file=/etc/passwd"))?
+            assert bad_dl.status == 200
+            assert body_text(bad_dl.clone()).contains("Invalid 'file'")
+        }
+    }?
+    }
+}

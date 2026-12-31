@@ -1,0 +1,115 @@
+namespace rose_core
+
+/// Read an environment variable, returning `fallback` when it is unset or empty.
+pub fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty(name) {
+        .Some(v) => v,
+        .None => fallback.clone(),
+    }
+}
+
+/// Parse an unsigned environment variable, returning `fallback` on any error.
+pub fn env_u64(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty(name) {
+        .Some(v) => try {
+            let n = std.text.parse_u64(v.trim())?
+            n
+        } catch {
+            std.Malformed { .. } => fallback,
+            std.Overflow { .. } => fallback,
+        },
+        .None => fallback,
+    }
+}
+
+fn find_byte(v: [u8], needle: u8, from: u64) -> Option<u64> {
+    let i = from
+    while i < v.len() {
+        if v[i] == needle { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+fn rfind_byte(v: [u8], needle: u8) -> Option<u64> {
+    let i = v.len()
+    while i > 0 {
+        i -= 1
+        if v[i] == needle { return .Some(i) }
+    }
+    .None
+}
+
+/// Parse the compact service list syntax from Lotus:
+/// `ip:port=name,ip:port=name`. Malformed entries are skipped.
+pub fn parse_services(raw: str) -> Vec<Service> {
+    let out = Vec.new<Service>()
+    let raw_bytes = std.bytes.of_str(raw)
+    let rb = raw_bytes.view_of()
+    let parts = raw.split(",")
+    for part in parts {
+        let token = part.trim()
+        if token.len() == 0 { continue }
+        let tb_owner = std.bytes.of_str(token)
+        let tb = tb_owner.view_of()
+        let eq_at = find_byte(tb, '=', 0)
+        let ep_end: u64 = if eq_at is .Some(at) { at } else { tb.len() }
+        let endpoint = token[0..ep_end].trim()
+        let name: str = if eq_at is .Some(at) {
+            let n = token[at + 1..token.len()].trim()
+            if n.len() > 0 { n } else { endpoint.clone() }
+        } else {
+            endpoint.clone()
+        }
+        let eb_owner = std.bytes.of_str(endpoint)
+        let eb = eb_owner.view_of()
+        let colon = rfind_byte(eb, ':')
+        if colon is .Some(col) {
+            let host = endpoint[0..col].trim()
+            let port_text = endpoint[col + 1..endpoint.len()].trim()
+            let port: Option<u64> = try {
+                let p = std.text.parse_u64(port_text)?
+                .Some(p)
+            } catch {
+                std.Malformed { .. } => Option<u64>.None,
+                std.Overflow { .. } => Option<u64>.None,
+            }
+            if port is .Some(p) && host.len() > 0 {
+                out.push(Service { ip: host.clone(), port: p, name: name.clone() })
+            }
+        }
+    }
+    let _ = rb
+    out
+}
+
+/// Load runtime configuration from the same environment variables Lotus uses,
+/// with Blood Rose specific overrides where the storage model differs.
+pub fn load_config() -> Config needs { std.sys.Env } {
+    let traffic_dir = env_or("LOTUS_TRAFFIC_DIR", "/traffic")
+    let dump_dir = env_or("DUMP_PCAPS", traffic_dir.clone())
+    let services = parse_services(env_or("SERVICES", ""))
+    let vm_ip = env_or("VM_IP", "")
+    if vm_ip.len() > 0 {
+        services.push(Service { ip: vm_ip, port: 0, name: "other" })
+    }
+    Config {
+        db_path: env_or("ROSE_DB_PATH", "blood-rose.json"),
+        traffic_dir: traffic_dir,
+        dump_pcaps_dir: dump_dir,
+        flag_regex: env_or("FLAG_REGEX", "[A-Z0-9]{31}="),
+        tick_length_ms: env_u64("TICK_LENGTH", 120000).to_i64(),
+        flag_lifetime: env_u64("FLAG_LIFETIME", 5).to_i64(),
+        tick_start: env_or("TICK_START", "2018-06-27T13:00:00+02:00"),
+        services: services,
+        max_item_bytes: env_u64("ROSE_MAX_ITEM_BYTES", 4194304),
+    }
+}
+
+test "parse services compact syntax" {
+    let svcs = parse_services("10.0.0.2:8080=shop, 10.0.0.2:9090=api ,bad,1.2.3.4:80")
+    assert svcs.len() == 3
+    assert svcs[0].ip == "10.0.0.2" && svcs[0].port == 8080 && svcs[0].name == "shop"
+    assert svcs[1].port == 9090 && svcs[1].name == "api"
+    assert svcs[2].name == "1.2.3.4:80"
+}

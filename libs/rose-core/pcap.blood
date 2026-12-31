@@ -1,0 +1,236 @@
+namespace rose_core
+
+/// Raw packet read from a capture file.
+pub struct RawPacket {
+    pub time_us: i64,
+    pub linktype: u32,
+    pub data: Vec<u8>,
+}
+
+/// A capture file: link type metadata and packets in file order.
+pub struct CaptureFile {
+    pub path: str,
+    pub format: str,
+    pub linktype: u32,
+    pub packets: Vec<RawPacket>,
+}
+
+/// Errors returned by the capture reader.
+@derive(Eq, Show)
+pub enum PcapError {
+    BadMagic { at: u64 }
+    Truncated { at: u64 }
+    Unsupported { what: str }
+    Io { message: str }
+}
+
+fn rd_u16le(d: [u8], off: u64) -> u16 {
+    d[off].to_u16() | (d[off + 1].to_u16() << 8)
+}
+
+fn rd_u16be(d: [u8], off: u64) -> u16 {
+    (d[off].to_u16() << 8) | d[off + 1].to_u16()
+}
+
+fn rd_u32le(d: [u8], off: u64) -> u32 {
+    d[off].to_u32()
+        | (d[off + 1].to_u32() << 8)
+        | (d[off + 2].to_u32() << 16)
+        | (d[off + 3].to_u32() << 24)
+}
+
+fn rd_u32be(d: [u8], off: u64) -> u32 {
+    (d[off].to_u32() << 24)
+        | (d[off + 1].to_u32() << 16)
+        | (d[off + 2].to_u32() << 8)
+        | d[off + 3].to_u32()
+}
+
+fn rd_u64le(d: [u8], off: u64) -> u64 {
+    rd_u32le(d, off).to_u64() | (rd_u32le(d, off + 4).to_u64() << 32)
+}
+
+fn rd_u64be(d: [u8], off: u64) -> u64 {
+    (rd_u32be(d, off).to_u64() << 32) | rd_u32be(d, off + 4).to_u64()
+}
+
+fn pow10(n: u64) -> u64 {
+    let r: u64 = 1
+    let i: u64 = 0
+    while i < n {
+        r = r.wrapping_mul(10)
+        i += 1
+    }
+    r
+}
+
+/// Decode a classic libpcap file (microsecond or nanosecond magic, either
+/// byte order). Returns packets with timestamps in microseconds.
+fn parse_classic(bytes: [u8], path: str) -> CaptureFile fails { PcapError } {
+    if bytes.len() < 24 { fail PcapError.Truncated { at: 0 } }
+    let magic_le = rd_u32le(bytes, 0)
+    if magic_le != 0xa1b2c3d4 && magic_le != 0xa1b23c4d {
+        fail PcapError.BadMagic { at: 0 }
+    }
+    let nano = magic_le == 0xa1b23c4d
+    let linktype = rd_u32le(bytes, 20)
+    let packets = Vec.new<RawPacket>()
+    let off: u64 = 24
+    while (off + 16 <= bytes.len()) {
+        let ts_sec = rd_u32le(bytes, off).to_i64()
+        let ts_frac = rd_u32le(bytes, off + 4).to_i64()
+        let incl_len = rd_u32le(bytes, off + 8).to_u64()
+        if off + 16 + incl_len > bytes.len() {
+            fail PcapError.Truncated { at: off }
+        }
+        let time_us = if nano { ts_sec * 1_000_000 + ts_frac / 1000 } else { ts_sec * 1_000_000 + ts_frac }
+        let data = Vec.with_capacity<u8>(incl_len)
+        data.push_bytes(bytes[off + 16 .. off + 16 + incl_len])
+        packets.push(RawPacket { time_us: time_us, linktype: linktype, data: data })
+        off = off + 16 + incl_len
+    }
+    CaptureFile { path: path.clone(), format: "pcap", linktype: linktype, packets: packets }
+}
+
+/// Decode a pcapng file: section header (LE or BE), interface description
+/// blocks with `if_tsresol` support, and enhanced/simple packet blocks.
+fn parse_pcapng(bytes: [u8], path: str) -> CaptureFile fails { PcapError } {
+    if bytes.len() < 28 { fail PcapError.Truncated { at: 0 } }
+    let off: u64 = 0
+    let big_endian = false
+    let linktypes = Vec.new<u32>()
+    let tsresol = Vec.new<u64>() // ticks per microsecond divisor: ns per tick, or 0 = us
+    let ts_div = Vec.new<u64>() // divisor to convert raw ticks to microseconds (integer), see below
+    let packets = Vec.new<RawPacket>()
+    let first_linktype: Option<u32> = .None
+    while (off + 12 <= bytes.len()) {
+        let raw_type = rd_u32le(bytes, off)
+        if raw_type == 0x0a0d0d0a {
+            // Section Header Block: byte-order magic at +8
+            let bom = rd_u32le(bytes, off + 8)
+            big_endian = bom == 0x4d3c2b1a
+            if !big_endian && bom != 0x1a2b3c4d {
+                fail PcapError.BadMagic { at: off }
+            }
+            linktypes.clear()
+            tsresol.clear()
+            ts_div.clear()
+            let blen = if big_endian { rd_u32be(bytes, off + 4).to_u64() } else { rd_u32le(bytes, off + 4).to_u64() }
+            if blen < 12 || off + blen > bytes.len() { fail PcapError.Truncated { at: off } }
+            off = off + blen
+            continue
+        }
+        let blen = if big_endian { rd_u32be(bytes, off + 4).to_u64() } else { rd_u32le(bytes, off + 4).to_u64() }
+        let btype = if big_endian { rd_u32be(bytes, off) } else { raw_type }
+        if blen < 12 || off + blen > bytes.len() { fail PcapError.Truncated { at: off } }
+        if btype == 1 {
+            // Interface Description Block
+            if blen < 20 { fail PcapError.Truncated { at: off } }
+            let lt = if big_endian { rd_u16be(bytes, off + 8).to_u32() } else { rd_u16le(bytes, off + 8).to_u32() }
+            linktypes.push(lt)
+            if first_linktype.is_none() { first_linktype = .Some(lt) }
+            let ns_per_tick: u64 = 1000 // default: microseconds -> ns per tick = 1000
+            let div: u64 = 1 // raw ticks -> microseconds divisor
+            let opt = off + 16
+            let opt_end = off + blen - 4
+            while (opt + 4 <= opt_end) {
+                let code = if big_endian { rd_u16be(bytes, opt) } else { rd_u16le(bytes, opt) }
+                let olen = if big_endian { rd_u16be(bytes, opt + 2).to_u64() } else { rd_u16le(bytes, opt + 2).to_u64() }
+                if code == 0 { break }
+                if opt + 4 + olen > opt_end { break }
+                if code == 9 && olen >= 1 {
+                    let v = bytes[opt + 4]
+                    if (v & 0x80) != 0 {
+                        let p = (v & 0x7f).to_u64()
+                        ns_per_tick = if p >= 10 { 1 } else { 1u64 << (10 - p) }
+                        div = if ns_per_tick >= 1000 { ns_per_tick / 1000 } else { 1 }
+                    } else {
+                        let p = v.to_u64()
+                        if p <= 6 { ns_per_tick = 1000; div = pow10(6 - p) }
+                        else { ns_per_tick = 1; div = 1 }
+                    }
+                }
+                let padded = ((olen + 3) / 4) * 4
+                opt = opt + 4 + padded
+            }
+            tsresol.push(ns_per_tick)
+            ts_div.push(div)
+        } else if btype == 6 {
+            // Enhanced Packet Block
+            if blen < 32 { fail PcapError.Truncated { at: off } }
+            let if_id = if big_endian { rd_u32be(bytes, off + 8).to_u64() } else { rd_u32le(bytes, off + 8).to_u64() }
+            let ts_hi = if big_endian { rd_u32be(bytes, off + 12).to_u64() } else { rd_u32le(bytes, off + 12).to_u64() }
+            let ts_lo = if big_endian { rd_u32be(bytes, off + 16).to_u64() } else { rd_u32le(bytes, off + 16).to_u64() }
+            let cap_len = if big_endian { rd_u32be(bytes, off + 20).to_u64() } else { rd_u32le(bytes, off + 20).to_u64() }
+            if off + 28 + cap_len > bytes.len() { fail PcapError.Truncated { at: off } }
+            let ticks = (ts_hi << 32) | ts_lo
+            let nspt = if if_id < tsresol.len() { tsresol[if_id] } else { 1000 }
+            let dvs = if if_id < ts_div.len() { ts_div[if_id] } else { 1 }
+            let time_us = if nspt >= 1000 { (ticks * (nspt / 1000)) } else { ticks / (1000 / nspt) }
+            let _ = dvs
+            let lt = if if_id < linktypes.len() { linktypes[if_id] } else { first_linktype ?? 1 }
+            let data = Vec.with_capacity<u8>(cap_len)
+            data.push_bytes(bytes[off + 28 .. off + 28 + cap_len])
+            packets.push(RawPacket { time_us: time_us.to_i64(), linktype: lt, data: data })
+        } else if btype == 3 {
+            // Simple Packet Block: original length at +8, data at +12
+            if blen < 16 { fail PcapError.Truncated { at: off } }
+            let orig_len = if big_endian { rd_u32be(bytes, off + 8).to_u64() } else { rd_u32le(bytes, off + 8).to_u64() }
+            let cap_len = std.num.min(orig_len, blen - 16)
+            let data = Vec.with_capacity<u8>(cap_len)
+            data.push_bytes(bytes[off + 12 .. off + 12 + cap_len])
+            packets.push(RawPacket { time_us: 0, linktype: first_linktype ?? 1, data: data })
+        }
+        off = off + blen
+    }
+    CaptureFile { path: path.clone(), format: "pcapng", linktype: first_linktype ?? 1, packets: packets }
+}
+
+/// Read a capture file from disk. Detects pcap and pcapng by magic.
+pub fn read_capture(path: str) -> CaptureFile needs { std.sys.Fs } fails { PcapError } {
+    let bytes: Vec<u8> = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        e => fail PcapError.Io { message: "$e" },
+    }
+    parse_capture(bytes.view_of(), path.clone())?
+}
+
+/// Parse capture bytes already in memory. `path` is only a label.
+pub fn parse_capture(bytes: [u8], path: str) -> CaptureFile fails { PcapError } {
+    if bytes.len() < 4 { fail PcapError.Truncated { at: 0 } }
+    let m = rd_u32le(bytes, 0)
+    if m == 0x0a0d0d0a {
+        parse_pcapng(bytes, path)?
+    } else if m == 0xa1b2c3d4 || m == 0xa1b23c4d || m == 0xd4c3b2a1 || m == 0x4d3cb2a1 {
+        // big-endian classic files: swap by checking magic against BE reading
+        if m == 0xd4c3b2a1 || m == 0x4d3cb2a1 {
+            parse_classic_be(bytes, path)?
+        } else {
+            parse_classic(bytes, path)?
+        }
+    } else {
+        fail PcapError.BadMagic { at: 0 }
+    }
+}
+
+/// Classic pcap written on a big-endian host.
+fn parse_classic_be(bytes: [u8], path: str) -> CaptureFile fails { PcapError } {
+    let magic = rd_u32be(bytes, 0)
+    let nano = magic == 0xa1b23c4d
+    let linktype = rd_u32be(bytes, 20)
+    let packets = Vec.new<RawPacket>()
+    let off: u64 = 24
+    while (off + 16 <= bytes.len()) {
+        let ts_sec = rd_u32be(bytes, off).to_i64()
+        let ts_frac = rd_u32be(bytes, off + 4).to_i64()
+        let incl_len = rd_u32be(bytes, off + 8).to_u64()
+        if off + 16 + incl_len > bytes.len() { fail PcapError.Truncated { at: off } }
+        let time_us = if nano { ts_sec * 1_000_000 + ts_frac / 1000 } else { ts_sec * 1_000_000 + ts_frac }
+        let data = Vec.with_capacity<u8>(incl_len)
+        data.push_bytes(bytes[off + 16 .. off + 16 + incl_len])
+        packets.push(RawPacket { time_us: time_us, linktype: linktype, data: data })
+        off = off + 16 + incl_len
+    }
+    CaptureFile { path: path.clone(), format: "pcap", linktype: linktype, packets: packets }
+}
