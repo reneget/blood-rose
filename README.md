@@ -107,32 +107,57 @@ Palette: `#e06c6c` · `#beb775` · `#795c11` · `#8eac50` · `#bccccb` · `#4a66
 
 ## Quick start
 
-### Release binary
+### Release packages
 
-Every release publishes a Linux x86-64 tarball with the static binary, docs and
-`SHA256SUMS` under [Releases](https://github.com/reneget/blood-rose/releases).
-The current release is `v2.0.0`:
+Every release publishes native packages for Debian/Ubuntu, Fedora and Arch
+Linux plus a generic Linux x86-64 tarball under
+[Releases](https://github.com/reneget/blood-rose/releases). The current
+release is `v2.0.0`:
+
+| Release artifact | Platform | Install |
+| --- | --- | --- |
+| `blood-rose_2.0.0_amd64.deb` | Debian / Ubuntu (glibc 2.34+) | `sudo apt install ./blood-rose_2.0.0_amd64.deb` |
+| `blood-rose-2.0.0-1.x86_64.rpm` | Fedora / RHEL | `sudo dnf install ./blood-rose-2.0.0-1.x86_64.rpm` |
+| `blood-rose-2.0.0-1-x86_64.pkg.tar.zst` | Arch Linux | `sudo pacman -U ./blood-rose-2.0.0-1-x86_64.pkg.tar.zst` |
+| `blood-rose-2.0.0-linux-x86_64.tar.gz` | any Linux x86-64 | binary, docs, `packaging/` |
+| `PKGBUILD` | Arch Linux | `makepkg -si` (builds from the tarball) |
+| `SHA256SUMS` | | checksums for every artifact |
 
 ```bash
-curl -fsSLO https://github.com/reneget/blood-rose/releases/download/v2.0.0/blood-rose-2.0.0-linux-x86_64.tar.gz
-curl -fsSLO https://github.com/reneget/blood-rose/releases/download/v2.0.0/SHA256SUMS
-sha256sum -c SHA256SUMS
-tar xzf blood-rose-2.0.0-linux-x86_64.tar.gz
-cd blood-rose-2.0.0
+base=https://github.com/reneget/blood-rose/releases/download/v2.0.0
+
+# Debian / Ubuntu
+curl -fsSLO "$base/blood-rose_2.0.0_amd64.deb"
+sudo apt install ./blood-rose_2.0.0_amd64.deb
+
+# Fedora / RHEL
+curl -fsSLO "$base/blood-rose-2.0.0-1.x86_64.rpm"
+sudo dnf install ./blood-rose-2.0.0-1.x86_64.rpm
+
+# Arch Linux
+curl -fsSLO "$base/blood-rose-2.0.0-1-x86_64.pkg.tar.zst"
+sudo pacman -U ./blood-rose-2.0.0-1-x86_64.pkg.tar.zst
 ```
 
-| Release artifact | Platform | Contents |
-| --- | --- | --- |
-| `blood-rose-2.0.0-linux-x86_64.tar.gz` | any Linux x86-64 | binary, `LICENSE`, `NOTICE`, `README.md`, `README.ru.md`, `docs/` |
-| `SHA256SUMS` | | checksum for the tarball |
+The packages install `/usr/bin/blood-rose`, the `blood-rose.service` systemd
+unit, a man page and docs in `/usr/share/doc/blood-rose/`. The binary is built
+with `BLOOD_CPU=generic` and requires only glibc 2.34 or newer.
 
-The binary is built with `BLOOD_CPU=generic` and has no runtime dependencies
-beyond glibc and the Compose-free Linux userland.
+Manual install from the tarball:
+
+```bash
+curl -fsSLO "$base/blood-rose-2.0.0-linux-x86_64.tar.gz"
+curl -fsSLO "$base/SHA256SUMS"
+sha256sum --ignore-missing -c SHA256SUMS
+tar xzf blood-rose-2.0.0-linux-x86_64.tar.gz
+cd blood-rose-2.0.0
+./blood-rose --version
+```
 
 ### From source
 
 Requirements: the **Blood `0.0.28`** toolchain in `PATH` (pinned in
-`workspace.blood`), Clang 16+ and glibc 2.27+.
+`workspace.blood`), Clang 16+ and glibc 2.34+ for the produced binary.
 
 ```bash
 curl -fsSL https://blood-lang.org/install.sh | sh
@@ -179,6 +204,15 @@ Open <http://127.0.0.1:8080/ui> for the interface. The CLI has four modes:
 | `blood-rose --list` | print stored flows and exit |
 | `blood-rose [--port P] [--bind ADDR]` | serve the API and embedded UI (default `127.0.0.1:8080`) |
 | `blood-rose --help` / `--version` | usage / version (`2.0.0`) |
+
+The packages also ship a `blood-rose.service` systemd unit that keeps its store
+in `/var/lib/blood-rose/`:
+
+```bash
+sudo install -d /etc/blood-rose
+sudo cp /usr/share/doc/blood-rose/.env.example /etc/blood-rose/blood-rose.env
+sudo systemctl enable --now blood-rose
+```
 
 ## Configuration
 
@@ -258,6 +292,8 @@ Query body:
 workspace.blood               # workspace root, pins Blood 0.0.28
 package.lock                  # locked Blood package dependencies
 Makefile                      # build / check / lint / test / package
+packaging/                    # systemd unit, man page, Arch PKGBUILD template
+scripts/package.sh            # builds tarball, .deb, .rpm, Arch package, sums
 apps/blood-rose/              # CLI, HTTP server, embedded UI (package blood_rose)
   main.blood                  # argument parsing, ingest / list / serve
   server.blood                # Rose.App (http.App), routes, JSON DTOs, loopback test
@@ -285,7 +321,9 @@ docs/                         # architecture, configuration, development, portin
   uploads it as a workflow artifact.
 - **Release** ([`.github/workflows/release.yml`](./.github/workflows/release.yml))
   runs on `v*.*.*` tags: verifies, builds the binary with `BLOOD_CPU=generic`,
-  packages the tarball and `SHA256SUMS`, and publishes the GitHub Release.
+  packages the Linux tarball plus Debian `.deb`, Fedora `.rpm` and Arch
+  `.pkg.tar.zst` packages, and publishes the GitHub Release with `PKGBUILD`
+  and `SHA256SUMS`.
 
 See [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md) for the local workflow and
 [docs/PORTING.md](./docs/PORTING.md) for the differences from Lotus.

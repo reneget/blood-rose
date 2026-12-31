@@ -1,7 +1,8 @@
 name: Release
 
 # Pushing a tag such as v2.0.0 builds the single Blood binary, packages it
-# with the docs and checksums, and creates the GitHub Release.
+# as a Linux tarball plus Debian, Fedora and Arch Linux packages, and
+# creates or updates the GitHub Release with checksums.
 
 on:
   push:
@@ -47,24 +48,28 @@ jobs:
       - name: Verify
         run: make check lint test
 
-      - name: Build binary
+      - name: Install packaging tools
+        run: sudo apt-get update && sudo apt-get install -y rpm zstd
+
+      - name: Build and package release artifacts
         env:
           BLOOD_CPU: generic
-        run: make build
+        run: make package VERSION="${{ steps.version.outputs.version }}"
 
-      - name: Package release artifacts
+      - name: Verify packages
         shell: bash
         run: |
           set -euo pipefail
           version="${{ steps.version.outputs.version }}"
-          rm -rf dist && mkdir -p "dist/stage/blood-rose-${version}"
-          cp build/blood-rose LICENSE NOTICE README.md README.ru.md "dist/stage/blood-rose-${version}/"
-          cp -r docs "dist/stage/blood-rose-${version}/"
-          tar -C dist/stage -czf "dist/blood-rose-${version}-linux-x86_64.tar.gz" "blood-rose-${version}"
-          rm -rf dist/stage
-          (cd dist && sha256sum "blood-rose-${version}-linux-x86_64.tar.gz" > SHA256SUMS)
           ls -lh dist/
           (cd dist && sha256sum -c SHA256SUMS)
+          ./build/blood-rose --version
+          dpkg-deb --info "dist/blood-rose_${version}_amd64.deb" >/dev/null
+          rpmdb="$(mktemp -d)"
+          rpm -qpi --dbpath "$rpmdb" "dist/blood-rose-${version}-1.x86_64.rpm" >/dev/null
+          tar --zstd -tf "dist/blood-rose-${version}-1-x86_64.pkg.tar.zst" >/dev/null
+          tar --zstd -xOf "dist/blood-rose-${version}-1-x86_64.pkg.tar.zst" .PKGINFO | grep -q '^pkgname = blood-rose$'
+          grep -q "__VERSION__" dist/PKGBUILD && exit 1 || true
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -84,36 +89,75 @@ jobs:
           notes="$(cat <<EOF
           ## Blood Rose ${TAG}
 
-          A single native binary of the Blood Rose Attack/Defence traffic analyzer,
-          built with Blood 0.0.28 for Linux x86-64.
+          A self-hosted Attack/Defence traffic analyzer written in Blood 0.0.28:
+          one native Linux x86-64 binary with the pcap analyzer, flow assembler,
+          JSON store, HTTP API and embedded UI.
 
-          ### Download
+          ### Packages
 
-          | File | Platform |
-          | --- | --- |
-          | \`blood-rose-${VERSION}-linux-x86_64.tar.gz\` | Linux x86-64 (binary + docs) |
-          | \`SHA256SUMS\` | checksums |
+          | File | Platform | Install |
+          | --- | --- | --- |
+          | \`blood-rose_${VERSION}_amd64.deb\` | Debian / Ubuntu | \`sudo apt install ./blood-rose_${VERSION}_amd64.deb\` |
+          | \`blood-rose-${VERSION}-1.x86_64.rpm\` | Fedora / RHEL | \`sudo dnf install ./blood-rose-${VERSION}-1.x86_64.rpm\` |
+          | \`blood-rose-${VERSION}-1-x86_64.pkg.tar.zst\` | Arch Linux | \`sudo pacman -U ./blood-rose-${VERSION}-1-x86_64.pkg.tar.zst\` |
+          | \`blood-rose-${VERSION}-linux-x86_64.tar.gz\` | any Linux x86-64 | \`tar xzf blood-rose-${VERSION}-linux-x86_64.tar.gz\` |
+          | \`PKGBUILD\` | Arch Linux | \`makepkg -si\` (builds from the tarball) |
+          | \`SHA256SUMS\` | | \`sha256sum -c SHA256SUMS\` |
+
+          The packages install \`/usr/bin/blood-rose\`, the \`blood-rose.service\`
+          systemd unit, a man page and the documentation. The binary requires
+          glibc 2.34 or newer.
 
           \`\`\`bash
-          curl -fsSLO https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/blood-rose-${VERSION}-linux-x86_64.tar.gz
-          tar xzf blood-rose-${VERSION}-linux-x86_64.tar.gz
-          cd blood-rose-${VERSION}
-          ./blood-rose --version
+          tag=${TAG}
+          base=https://github.com/${GITHUB_REPOSITORY}/releases/download/\${tag}
+
+          # Debian / Ubuntu
+          curl -fSLO "\${base}/blood-rose_${VERSION}_amd64.deb"
+          sudo apt install "./blood-rose_${VERSION}_amd64.deb"
+
+          # Fedora / RHEL
+          curl -fSLO "\${base}/blood-rose-${VERSION}-1.x86_64.rpm"
+          sudo dnf install "./blood-rose-${VERSION}-1.x86_64.rpm"
+
+          # Arch Linux
+          curl -fSLO "\${base}/blood-rose-${VERSION}-1-x86_64.pkg.tar.zst"
+          sudo pacman -U "./blood-rose-${VERSION}-1-x86_64.pkg.tar.zst"
+
+          # Manual install from the tarball
+          curl -fsSLO "\${base}/blood-rose-${VERSION}-linux-x86_64.tar.gz"
+          curl -fsSLO "\${base}/SHA256SUMS"
+          sha256sum --ignore-missing -c SHA256SUMS
+          tar xzf "blood-rose-${VERSION}-linux-x86_64.tar.gz"
           \`\`\`
 
-          Then ingest captures and serve the API/UI:
+          ### Run
 
           \`\`\`bash
-          ./blood-rose your-capture.pcap
-          ./blood-rose --port 8080 --bind 127.0.0.1
+          blood-rose your-capture.pcap
+          blood-rose --port 8080 --bind 127.0.0.1
           # open http://127.0.0.1:8080/ui
           \`\`\`
+
+          Or as a service: copy
+          \`/usr/share/doc/blood-rose/.env.example\` to
+          \`/etc/blood-rose/blood-rose.env\`, adjust \`SERVICES\`, then
+          \`sudo systemctl enable --now blood-rose\`.
 
           See the [README](https://github.com/${GITHUB_REPOSITORY}#readme) for the API, configuration and project layout.
           EOF
           )"
+          artifacts=(
+            "dist/blood-rose_${VERSION}_amd64.deb"
+            "dist/blood-rose-${VERSION}-1.x86_64.rpm"
+            "dist/blood-rose-${VERSION}-1-x86_64.pkg.tar.zst"
+            "dist/blood-rose-${VERSION}-linux-x86_64.tar.gz"
+            "dist/PKGBUILD"
+            "dist/SHA256SUMS"
+          )
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/blood-rose-*.tar.gz dist/SHA256SUMS -R "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" "${artifacts[@]}" -R "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --title "Blood Rose ${TAG}" --notes "$notes"
           else
-            gh release create "$TAG" dist/blood-rose-*.tar.gz dist/SHA256SUMS -R "$GITHUB_REPOSITORY" --title "Blood Rose ${TAG}" --notes "$notes"
+            gh release create "$TAG" "${artifacts[@]}" -R "$GITHUB_REPOSITORY" --title "Blood Rose ${TAG}" --notes "$notes"
           fi

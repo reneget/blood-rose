@@ -4,8 +4,11 @@
 
 # Secrets never belong in the repository
 .env
-.env.*
-!.env.example
+.env.local
+.env.development
+.env.production
+.env.test
+.env.*.local
 id_rsa
 *.pem
 server.pem

@@ -1,0 +1,82 @@
+.TH BLOOD-ROSE 1 "2026-12-31" "blood-rose 2.0.0" "User Commands"
+.SH NAME
+blood-rose \- self-hosted Attack/Defence CTF traffic analyzer
+.SH SYNOPSIS
+.B blood-rose
+[\fIOPTIONS\fR] [\fIPCAP\fR...]
+.SH DESCRIPTION
+.B blood-rose
+reads classic libpcap captures, reassembles TCP and UDP flows, extracts
+HTTP requests and responses, scans payloads for flags and stores everything
+in a single JSON document.
+.PP
+With capture files on the command line it ingests them into the store and
+exits. Without capture files it serves the HTTP API and the embedded
+single-page UI (default
+.BR http://127.0.0.1:8080/ui ).
+.SH OPTIONS
+.TP
+.BR \-p ", " \-\-port " " \fIPORT\fR
+HTTP listen port (default: 8080).
+.TP
+.BR \-\-bind " " \fIADDR\fR
+Bind address. Values
+.B 0.0.0.0
+(or
+.BR * " and " any )
+listen on all interfaces; anything else binds to loopback.
+.TP
+.B \-\-list
+Print the flows currently stored and exit.
+.TP
+.BR \-h ", " \-\-help
+Print help and exit.
+.TP
+.BR \-V ", " \-\-version
+Print version and exit.
+.SH ENVIRONMENT
+.TP
+.B ROSE_DB_PATH
+Persistent JSON store path (default:
+.IR blood-rose.json ).
+.TP
+.B LOTUS_TRAFFIC_DIR
+Directory allowed for
+.BR "GET /download?file=..." .
+.TP
+.B DUMP_PCAPS
+Second directory allowed for downloads (defaults to
+.BR LOTUS_TRAFFIC_DIR ).
+.TP
+.B SERVICES
+Comma-separated service map,
+.IR ip:port=name .
+.TP
+.B VM_IP
+Catch-all IP for an
+.B other
+service.
+.TP
+.B TICK_START ", " TICK_LENGTH ", " FLAG_LIFETIME
+Round timing: RFC 3339 tick 0 start, tick length in milliseconds and flag
+lifetime in ticks.
+.TP
+.B FLAG_REGEX
+Regular expression used to recognise flags (default:
+.IR [A-Z0-9]{31}= ).
+.TP
+.B ROSE_MAX_ITEM_BYTES
+Maximum stored payload bytes per flow item (default: 4194304).
+.SH FILES
+.TP
+.I /etc/blood-rose/blood-rose.env
+Optional environment file read by the systemd unit.
+.TP
+.I /var/lib/blood-rose/
+State directory used by the systemd unit.
+.SH SEE ALSO
+.BR blood-rose (1)
+documentation in
+.I /usr/share/doc/blood-rose/
+and the project page at
+.IR https://github.com/reneget/blood-rose .

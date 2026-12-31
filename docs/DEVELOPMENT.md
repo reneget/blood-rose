@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Blood | `0.0.28` (pinned in `workspace.blood`) | compiler, linter and test runner |
 | Clang | ≥ 16 | required by the Blood toolchain |
-| glibc | ≥ 2.27 | Linux x86-64 |
+| glibc | ≥ 2.34 | Linux x86-64 runtime and packaging target |
 
 Install Blood:
 
@@ -27,6 +27,8 @@ automatically when it is missing. On CPUs older than Haswell/Zen set
 ├── workspace.blood              # workspace root, toolchain pin, members, grants
 ├── package.lock                 # locked Blood package dependencies
 ├── Makefile                     # build / check / lint / test / package
+├── packaging/                   # systemd unit, man page, Arch PKGBUILD template
+├── scripts/package.sh           # builds tarball, .deb, .rpm, Arch package, sums
 ├── apps/blood-rose/             # CLI, HTTP server, embedded UI (package blood_rose)
 │   ├── main.blood
 │   ├── server.blood
@@ -107,13 +109,27 @@ CI (`.github/workflows/ci.yml`) runs the same commands on Ubuntu with Blood
 make package VERSION=2.0.0
 ```
 
-produces `dist/blood-rose-2.0.0-linux-x86_64.tar.gz` (binary, LICENSE, NOTICE,
-READMEs, docs) and `dist/SHA256SUMS`.
+requires `dpkg-deb`, `rpmbuild`, `zstd`, `gzip`, `python3` and `tar`. It builds
+the binary with `BLOOD_CPU=generic` (pass it in the environment when packaging
+on an AVX2 host) and produces in `dist/`:
+
+| Artifact | Platform |
+| --- | --- |
+| `blood-rose_2.0.0_amd64.deb` | Debian / Ubuntu, depends on `libc6 (>= 2.34)` |
+| `blood-rose-2.0.0-1.x86_64.rpm` | Fedora / RHEL, requires `glibc >= 2.34` |
+| `blood-rose-2.0.0-1-x86_64.pkg.tar.zst` | Arch Linux (`.PKGINFO` + `.MTREE`) |
+| `blood-rose-2.0.0-linux-x86_64.tar.gz` | binary, docs, `packaging/`, `.env.example` |
+| `PKGBUILD` | Arch recipe rebuilding from the release tarball |
+| `SHA256SUMS` | checksums for all of the above |
+
+Every package installs `/usr/bin/blood-rose`, the `blood-rose.service` systemd
+unit (`/usr/lib/systemd/system/`), the `blood-rose(1)` man page and docs in
+`/usr/share/doc/blood-rose/`.
 
 Pushing a tag matching `v*.*.*` triggers `.github/workflows/release.yml`:
-verifies, builds the binary, packages the tarball, and creates the GitHub
-Release with notes and checksums. The workflow can also be dispatched manually
-with an existing tag.
+verifies, builds the binary, runs `make package`, checks the packages, and
+creates or updates the GitHub Release with notes and checksums. The workflow
+can also be dispatched manually with an existing tag.
 
 ## Style
 

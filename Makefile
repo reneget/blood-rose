@@ -24,14 +24,12 @@ lint:
 
 verify: check lint test build
 
-# Build a release tarball with the static Linux binary, docs and SHA256SUMS.
-package: build
-	@rm -rf $(DIST_DIR) && mkdir -p $(DIST_DIR)/stage/blood-rose-$(VERSION)
-	@cp $(OUT) LICENSE NOTICE README.md README.ru.md $(DIST_DIR)/stage/blood-rose-$(VERSION)/
-	@cp -r docs $(DIST_DIR)/stage/blood-rose-$(VERSION)/
-	@tar -C $(DIST_DIR)/stage -czf $(DIST_DIR)/blood-rose-$(VERSION)-linux-x86_64.tar.gz blood-rose-$(VERSION)
-	@cd $(DIST_DIR) && sha256sum blood-rose-$(VERSION)-linux-x86_64.tar.gz > SHA256SUMS
-	@ls -lh $(DIST_DIR)/blood-rose-$(VERSION)-linux-x86_64.tar.gz $(DIST_DIR)/SHA256SUMS
+# Build release artifacts into dist/: Linux tarball, Debian .deb, Fedora .rpm,
+# Arch .pkg.tar.zst, PKGBUILD and SHA256SUMS.
+# Requires dpkg-deb, rpmbuild, zstd, gzip, python3 and tar.
+package:
+	BLOOD_CPU=generic $(MAKE) build
+	VERSION="$(VERSION)" ./scripts/package.sh
 
 run: build
 	$(OUT) --port 8080

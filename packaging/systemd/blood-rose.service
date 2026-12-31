@@ -1,0 +1,28 @@
+[Unit]
+Description=Blood Rose Attack/Defence traffic analyzer
+Documentation=https://github.com/reneget/blood-rose
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=blood-rose
+WorkingDirectory=/var/lib/blood-rose
+Environment=ROSE_DB_PATH=/var/lib/blood-rose/blood-rose.json
+Environment=LOTUS_TRAFFIC_DIR=/var/lib/blood-rose/traffic
+# Copy /usr/share/doc/blood-rose/.env.example to /etc/blood-rose/blood-rose.env
+# and edit as needed:
+#   SERVICES=10.10.3.1:5000=starcalc,10.10.3.1:8080=shop
+EnvironmentFile=-/etc/blood-rose/blood-rose.env
+ExecStart=/usr/bin/blood-rose --bind 127.0.0.1 --port 8080
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/blood-rose
+
+[Install]
+WantedBy=multi-user.target

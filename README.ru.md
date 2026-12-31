@@ -108,33 +108,57 @@ Go/Python-сервисов, PostgreSQL/TimescaleDB и Node-фронтенда.
 
 ## Быстрый старт
 
-### Готовый бинарник
+### Пакеты релиза
 
-Каждый релиз публикует tarball для Linux x86-64 со статическим бинарником,
-документацией и `SHA256SUMS` в разделе
+Каждый релиз публикует нативные пакеты для Debian/Ubuntu, Fedora и Arch Linux,
+а также универсальный tarball для Linux x86-64 в разделе
 [Releases](https://github.com/reneget/blood-rose/releases). Текущий релиз —
 `v2.0.0`:
 
+| Артефакт релиза | Платформа | Установка |
+| --- | --- | --- |
+| `blood-rose_2.0.0_amd64.deb` | Debian / Ubuntu (glibc 2.34+) | `sudo apt install ./blood-rose_2.0.0_amd64.deb` |
+| `blood-rose-2.0.0-1.x86_64.rpm` | Fedora / RHEL | `sudo dnf install ./blood-rose-2.0.0-1.x86_64.rpm` |
+| `blood-rose-2.0.0-1-x86_64.pkg.tar.zst` | Arch Linux | `sudo pacman -U ./blood-rose-2.0.0-1-x86_64.pkg.tar.zst` |
+| `blood-rose-2.0.0-linux-x86_64.tar.gz` | любой Linux x86-64 | бинарник, доки, `packaging/` |
+| `PKGBUILD` | Arch Linux | `makepkg -si` (собирает из tarball'а) |
+| `SHA256SUMS` | | контрольные суммы всех артефактов |
+
 ```bash
-curl -fsSLO https://github.com/reneget/blood-rose/releases/download/v2.0.0/blood-rose-2.0.0-linux-x86_64.tar.gz
-curl -fsSLO https://github.com/reneget/blood-rose/releases/download/v2.0.0/SHA256SUMS
-sha256sum -c SHA256SUMS
-tar xzf blood-rose-2.0.0-linux-x86_64.tar.gz
-cd blood-rose-2.0.0
+base=https://github.com/reneget/blood-rose/releases/download/v2.0.0
+
+# Debian / Ubuntu
+curl -fsSLO "$base/blood-rose_2.0.0_amd64.deb"
+sudo apt install ./blood-rose_2.0.0_amd64.deb
+
+# Fedora / RHEL
+curl -fsSLO "$base/blood-rose-2.0.0-1.x86_64.rpm"
+sudo dnf install ./blood-rose-2.0.0-1.x86_64.rpm
+
+# Arch Linux
+curl -fsSLO "$base/blood-rose-2.0.0-1-x86_64.pkg.tar.zst"
+sudo pacman -U ./blood-rose-2.0.0-1-x86_64.pkg.tar.zst
 ```
 
-| Артефакт релиза | Платформа | Содержимое |
-| --- | --- | --- |
-| `blood-rose-2.0.0-linux-x86_64.tar.gz` | любой Linux x86-64 | бинарник, `LICENSE`, `NOTICE`, `README.md`, `README.ru.md`, `docs/` |
-| `SHA256SUMS` | | контрольная сумма tarball'а |
+Пакеты ставят `/usr/bin/blood-rose`, systemd-юнит `blood-rose.service`,
+man-страницу и документацию в `/usr/share/doc/blood-rose/`. Бинарник собран с
+`BLOOD_CPU=generic` и требует только glibc 2.34 или новее.
 
-Бинарник собран с `BLOOD_CPU=generic` и не требует ничего, кроме glibc и
-обычного Linux-окружения.
+Ручная установка из tarball'а:
+
+```bash
+curl -fsSLO "$base/blood-rose-2.0.0-linux-x86_64.tar.gz"
+curl -fsSLO "$base/SHA256SUMS"
+sha256sum --ignore-missing -c SHA256SUMS
+tar xzf blood-rose-2.0.0-linux-x86_64.tar.gz
+cd blood-rose-2.0.0
+./blood-rose --version
+```
 
 ### Из исходников
 
 Нужен тулчейн **Blood `0.0.28`** в `PATH` (закреплён в `workspace.blood`),
-Clang 16+ и glibc 2.27+.
+Clang 16+ и glibc 2.34+ для собранного бинарника.
 
 ```bash
 curl -fsSL https://blood-lang.org/install.sh | sh
@@ -181,6 +205,15 @@ export FLAG_REGEX="[A-Z0-9]{31}="
 | `blood-rose --list` | показать сохранённые потоки и выйти |
 | `blood-rose [--port P] [--bind ADDR]` | запустить API и встроенный UI (по умолчанию `127.0.0.1:8080`) |
 | `blood-rose --help` / `--version` | справка / версия (`2.0.0`) |
+
+Пакеты также содержат systemd-юнит `blood-rose.service`, который хранит
+хранилище в `/var/lib/blood-rose/`:
+
+```bash
+sudo install -d /etc/blood-rose
+sudo cp /usr/share/doc/blood-rose/.env.example /etc/blood-rose/blood-rose.env
+sudo systemctl enable --now blood-rose
+```
 
 ## Конфигурация
 
@@ -260,6 +293,8 @@ VM_IP="10.10.3.1"
 workspace.blood               # корень workspace, закрепляет Blood 0.0.28
 package.lock                  # залоченные зависимости Blood-пакетов
 Makefile                      # build / check / lint / test / package
+packaging/                    # systemd-юнит, man-страница, шаблон PKGBUILD
+scripts/package.sh            # собирает tarball, .deb, .rpm, пакет Arch, суммы
 apps/blood-rose/              # CLI, HTTP-сервер, встроенный UI (пакет blood_rose)
   main.blood                  # разбор аргументов, ingest / list / serve
   server.blood                # Rose.App (http.App), маршруты, JSON DTO, loopback-тест
@@ -287,8 +322,9 @@ docs/                         # архитектура, конфигурация
   `blood-rose` и загружает бинарник как артефакт workflow.
 - **Release** ([`.github/workflows/release.yml`](./.github/workflows/release.yml))
   запускается на теги `v*.*.*`: проверяет код, собирает бинарник с
-  `BLOOD_CPU=generic`, упаковывает tarball и `SHA256SUMS` и публикует
-  GitHub Release.
+  `BLOOD_CPU=generic`, собирает Linux-tarball и пакеты Debian `.deb`, Fedora
+  `.rpm` и Arch `.pkg.tar.zst`, а также публикует GitHub Release с `PKGBUILD`
+  и `SHA256SUMS`.
 
 Локальный цикл разработки описан в [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md),
 отличия от Lotus — в [docs/PORTING.md](./docs/PORTING.md).
