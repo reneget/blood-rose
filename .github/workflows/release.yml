@@ -61,6 +61,7 @@ jobs:
           cp build/blood-rose LICENSE NOTICE README.md README.ru.md "dist/stage/blood-rose-${version}/"
           cp -r docs "dist/stage/blood-rose-${version}/"
           tar -C dist/stage -czf "dist/blood-rose-${version}-linux-x86_64.tar.gz" "blood-rose-${version}"
+          rm -rf dist/stage
           (cd dist && sha256sum "blood-rose-${version}-linux-x86_64.tar.gz" > SHA256SUMS)
           ls -lh dist/
           (cd dist && sha256sum -c SHA256SUMS)
@@ -112,7 +113,7 @@ jobs:
           EOF
           )"
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* -R "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" dist/blood-rose-*.tar.gz dist/SHA256SUMS -R "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" dist/* -R "$GITHUB_REPOSITORY" --title "Blood Rose ${TAG}" --notes "$notes"
+            gh release create "$TAG" dist/blood-rose-*.tar.gz dist/SHA256SUMS -R "$GITHUB_REPOSITORY" --title "Blood Rose ${TAG}" --notes "$notes"
           fi
