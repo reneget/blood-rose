@@ -1,0 +1,5 @@
+# Blood Rose source files
+*.blood linguist-language=Blood
+# Docs and metadata
+*.md linguist-documentation
+docs/** linguist-documentation
